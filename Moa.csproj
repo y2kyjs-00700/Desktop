@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- app/은 Mac 창이라 따로 만듦(app/build.sh). 거기서 나온 설정 파일이 섞이면 본체가 안 켜짐 -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);app/**;out/**;test/**;.mac-tools/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="ui/*" LogicalName="%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

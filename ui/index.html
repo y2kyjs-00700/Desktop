@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>모아</title>
+<link rel="icon" href="/mark.svg">
+<link rel="apple-touch-icon" href="/icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="모아">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f8fa">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#121c26">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/voice.css">
+</head>
+<body>
+<main id="door" hidden>
+  <div class="door-card">
+    <img src="/mark.svg" alt="" width="72" height="72">
+    <h1 id="door-title">모아</h1>
+    <p id="door-text"></p>
+    <form id="door-form" hidden>
+      <label for="door-name">이름</label>
+      <input id="door-name" maxlength="30" autocomplete="nickname" required>
+      <label for="door-mail">이메일</label>
+      <input id="door-mail" type="email" maxlength="254" autocomplete="email" placeholder="hong@example.com" required>
+      <button class="main">들어가기</button>
+    </form>
+    <div id="door-ways"></div>
+    <div id="door-rest" class="walking" hidden></div>
+    <div id="door-wait" hidden><p>주인 화면에도 같은 번호가 떠 있습니다</p><strong id="door-number"></strong><div class="walking"></div></div>
+  </div>
+</main>
+
+<div id="app" hidden>
+  <nav id="rail" aria-label="화면 바꾸기">
+    <button data-tab="chat"><i data-icon="chat"></i><span>대화</span><b id="rail-unread" hidden></b></button>
+    <button data-tab="files"><i data-icon="folder"></i><span>파일</span></button>
+    <button data-tab="people"><i data-icon="people"></i><span>사람</span><b id="rail-knock" hidden></b></button>
+    <div id="moas" role="group" aria-label="모아 바꾸기" hidden></div>
+    <button id="me" aria-label="내 이름과 이메일 바꾸기"></button>
+  </nav>
+
+  <div id="dock" hidden></div>
+
+  <section id="chat" class="view">
+    <aside class="side">
+      <header class="top"><h1>대화</h1><button id="new-chat" class="icon" title="새 대화"><i data-icon="compose"></i></button></header>
+      <label class="search"><i data-icon="search"></i><input id="find-chat" type="search" placeholder="대화와 메시지 찾기" aria-label="대화와 메시지 찾기"></label>
+      <div id="rooms" class="scroll"></div>
+    </aside>
+    <div id="talk">
+      <header class="top" id="talk-top">
+        <button class="icon back" id="back" title="대화 목록"><i data-icon="left"></i></button>
+        <button id="talk-who"></button>
+        <div class="sides" role="group" aria-label="이 방에서 볼 것"><button id="see-talk" aria-pressed="true">대화</button><button id="see-files" aria-pressed="false">파일</button></div>
+        <button class="icon" id="talk-call"></button>
+        <button class="icon" id="talk-find" title="이 대화에서 찾기"><i data-icon="search"></i></button>
+        <button class="icon" id="talk-info" title="대화 정보"><i data-icon="info"></i></button>
+      </header>
+      <div id="talk-bar" hidden></div>
+      <div id="messages" tabindex="0" aria-label="대화 내용"><div id="flow" role="log" aria-live="polite"></div></div>
+      <div id="room-files" hidden>
+        <div class="bar"><button id="room-add" class="main"><i data-icon="plus"></i>추가하기</button><div id="room-kinds"></div>
+          <label class="search"><i data-icon="search"></i><input id="find-room-file" type="search" placeholder="이 방의 파일 찾기" aria-label="이 방의 파일 찾기"></label></div>
+        <div id="room-shelf" class="tiles scroll"></div>
+      </div>
+      <button id="to-bottom" class="icon" title="맨 아래로" hidden><i data-icon="down"></i><b hidden></b></button>
+      <form id="composer">
+        <div id="replying" hidden></div>
+        <button type="button" class="icon" id="attach" title="파일 붙이기"><i data-icon="plus"></i></button>
+        <button type="button" class="icon" id="faces" title="그림 문자"><i data-icon="smile"></i></button>
+        <textarea id="text" rows="1" aria-label="메시지" placeholder="메시지 쓰기"></textarea>
+        <button class="send" id="send" title="보내기" disabled><i data-icon="send"></i></button>
+        <div id="taking" hidden></div>
+        <input type="file" id="attach-input" multiple hidden>
+      </form>
+    </div>
+    <aside id="info" class="panel" hidden></aside>
+  </section>
+
+  <section id="files" class="view" hidden>
+    <aside class="side narrow">
+      <header class="top"><h1>파일</h1></header>
+      <button id="add" class="main"><i data-icon="plus"></i>추가하기</button>
+      <div id="places"></div>
+      <div id="space"></div>
+    </aside>
+    <div id="shelf">
+      <header class="top">
+        <div id="crumbs"></div>
+        <label class="search"><i data-icon="search"></i><input id="find-file" type="search" placeholder="모든 파일에서 찾기" aria-label="모든 파일에서 찾기"></label>
+        <button class="icon back" id="add-here" title="추가하기"><i data-icon="plus"></i></button>
+        <button class="icon" id="as-list" title="목록으로 보기"><i data-icon="list"></i></button>
+        <button class="icon" id="as-grid" title="바둑판으로 보기"><i data-icon="grid"></i></button>
+        <button class="icon" id="detail-toggle" title="자세히"><i data-icon="info"></i></button>
+      </header>
+      <div id="picked" role="toolbar" aria-label="고른 파일"></div>
+      <div id="entries" tabindex="0" role="listbox" aria-multiselectable="true" aria-label="파일"></div>
+      <input type="file" id="upload-input" multiple hidden>
+      <input type="file" id="folder-input" webkitdirectory hidden>
+    </div>
+    <aside id="detail" class="panel" hidden></aside>
+  </section>
+
+  <section id="people" class="view" hidden>
+    <aside class="side">
+      <header class="top"><h1>사람</h1><button id="invite" class="icon" title="초대하기" hidden><i data-icon="invite"></i></button></header>
+      <div id="members" class="scroll"></div>
+    </aside>
+    <div id="desk" class="scroll"></div>
+  </section>
+  <div id="offline" role="status" hidden>연결이 끊겨 다시 잇는 중입니다</div>
+</div>
+
+<div id="tray" hidden></div>
+<div id="notice" role="status" hidden></div>
+<script src="/core.js"></script>
+<script src="/qr.js"></script>
+<script src="/chat.js"></script>
+<script src="/files.js"></script>
+<script src="/roomfiles.js"></script>
+<script src="/papers.js"></script>
+<script src="/links.js"></script>
+<script src="/people.js"></script>
+<script src="/way.js"></script>
+<script src="/voice.js"></script>
+<script src="/record.js"></script>
+<script src="/moas.js"></script>
+<script src="/phone.js"></script>
+<script src="/main.js"></script>
+</body>
+</html>

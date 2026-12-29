@@ -1,0 +1,19 @@
+<Project>
+  <!-- .mac-tools에 받아 둔 Mac 도구를 바로 씀. 관리자 비밀번호로 까는 절차(workload) 없이 편집기에서도 열리고 만들어짐. -->
+  <Import Project="$(MacTools)/Microsoft.macOS.Sdk.net11.0_27.3/$(MacVersion)/Sdk/Sdk.props" />
+  <ItemGroup>
+    <SdkSupportedTargetPlatformIdentifier Include="macos" DisplayName="macOS" />
+  </ItemGroup>
+  <Target Name="UseMacTools" AfterTargets="ProcessFrameworkReferences">
+    <ItemGroup>
+      <TargetingPack Update="@(TargetingPack)" Condition="Exists('$(MacTools)/%(TargetingPack.NuGetPackageId)/$(MacVersion)')">
+        <Path>$(MacTools)/%(TargetingPack.NuGetPackageId)/$(MacVersion)</Path>
+        <PackageDirectory>$(MacTools)/%(TargetingPack.NuGetPackageId)/$(MacVersion)</PackageDirectory>
+      </TargetingPack>
+      <RuntimePack Update="@(RuntimePack)" Condition="Exists('$(MacTools)/%(RuntimePack.NuGetPackageId)/$(MacVersion)')">
+        <PackageDirectory>$(MacTools)/%(RuntimePack.NuGetPackageId)/$(MacVersion)</PackageDirectory>
+      </RuntimePack>
+      <PackageDownload Remove="@(PackageDownload)" Condition="Exists('$(MacTools)/%(PackageDownload.Identity)/$(MacVersion)')" />
+    </ItemGroup>
+  </Target>
+</Project>

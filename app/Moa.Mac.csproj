@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 모아.app. 본체(../*.cs)와 창(Window.cs)을 프로그램 하나로 묶음. build.sh로 만듦. -->
+  <PropertyGroup>
+    <MacTools>$(MSBuildThisFileDirectory)../.mac-tools/packs</MacTools>
+    <MacVersion>27.3.11109</MacVersion>
+    <MSBuildEnableWorkloadResolver>false</MSBuildEnableWorkloadResolver>
+    <AfterTargetFrameworkInferenceTargets>$(MSBuildThisFileDirectory)Mac.targets</AfterTargetFrameworkInferenceTargets>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Moa</AssemblyName>
+    <RootNamespace>Moa</RootNamespace>
+    <TargetFramework>net11.0-macos</TargetFramework>
+    <RuntimeIdentifier>osx-arm64</RuntimeIdentifier>
+    <SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- 본체가 이름으로 코드를 찾는 곳이 있어 줄이지 않음 -->
+    <LinkMode>None</LinkMode>
+    <EnableTrimAnalyzer>false</EnableTrimAnalyzer>
+    <!-- 오류 까닭이 열쇠 이름이 아니라 문장으로 나오게 -->
+    <UseSystemResourceKeys>false</UseSystemResourceKeys>
+  </PropertyGroup>
+  <Import Project="$(MacTools)/Microsoft.macOS.Sdk.net11.0_27.3/$(MacVersion)/Sdk/AutoImport.props" />
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Compile Include="../*.cs" Exclude="../Program.cs" />
+    <EmbeddedResource Include="../ui/*" LogicalName="%(Filename)%(Extension)" />
+    <BundleResource Include="Moa.icns" />
+    <!-- 본체는 웹용 프로젝트라 저절로 들어오던 이름들 -->
+    <Using Remove="AppKit;Foundation" />
+    <Using Include="Microsoft.AspNetCore.Builder;Microsoft.AspNetCore.Hosting;Microsoft.AspNetCore.Http;Microsoft.AspNetCore.Routing" />
+    <Using Include="Microsoft.Extensions.Configuration;Microsoft.Extensions.DependencyInjection;Microsoft.Extensions.Hosting;Microsoft.Extensions.Logging" />
+    <Using Include="System.Net.Http.Json" />
+  </ItemGroup>
+</Project>

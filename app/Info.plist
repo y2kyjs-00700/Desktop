@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>ko</string>
+	<key>CFBundleDisplayName</key>
+	<string>모아</string>
+	<key>CFBundleIconFile</key>
+	<string>Moa</string>
+	<key>CFBundleIdentifier</key>
+	<string>local.moa</string>
+	<key>CFBundleName</key>
+	<string>모아</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.5</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>local.moa</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>moa</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFBundleVersion</key>
+	<string>7</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>15.0</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>전화할 때 얼굴을 보이려고 씁니다.</string>
+	<key>NSFileProviderDomainUsageDescription</key>
+	<string>모아의 파일과 대화를 고르신 클라우드에 보관하려고 씁니다.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>다른 사람과 말하고 음성 메시지를 보낼 때 씁니다.</string>
+</dict>
+</plist>

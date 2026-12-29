@@ -1,0 +1,10 @@
+/* 주소로 받은 파일 하나를 보는 화면(Links.cs). 나머지 모양은 style.css의 문 화면과 같음. */
+.given { -webkit-user-select: text; user-select: text; }
+.given h1 { font-size: 20px; line-height: 1.4; }
+.given .kind { --big: 96px; --dye: #2f6db5; margin: 0 auto; }
+.given .seen { display: block; max-width: 100%; max-height: min(46vh, 420px); margin: 0 auto; border-radius: 12px; background: var(--hover); }
+.given a.main { display: grid; place-items: center; height: 48px; margin-top: 24px; border-radius: 12px; background: var(--accent); color: var(--accent-ink); font-size: 17px; font-weight: 620; text-decoration: none; }
+.given a.main:hover { background: color-mix(in srgb, var(--accent) 86%, var(--ink)); }
+.given .small { font-size: 13px; margin-top: 14px; }
+.given p { text-wrap: balance; }
+@media (max-width: 760px) { .door-card.given { padding: 30px 24px 28px; } }
