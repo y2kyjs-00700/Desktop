@@ -21,12 +21,16 @@ sealed class Knocks(Store store, Action<string> changed)
     }
 
     static readonly TimeSpan Life = TimeSpan.FromMinutes(10), Rest = TimeSpan.FromMinutes(1);
+    const int Most = 3;
     readonly Lock gate = new();
     readonly List<Knock> knocks = [];
+    readonly HashSet<string> telling = []; // 곧 알리기로 한 이메일
+    readonly Dictionary<string, (DateTimeOffset At, int Count)> told = []; // 이메일마다 마지막으로 알린 때와 알린 횟수
 
     void Clean() => knocks.RemoveAll(k => k.At + Life < DateTimeOffset.UtcNow);
 
-    public (string Id, int Number) Add(string? email)
+    /// <param name="was">같은 화면이 앞서 물은 것의 번호표. 그 화면만 알고, 있으면 새 물음으로 갈음함.</param>
+    public (string Id, int Number) Add(string? email, string? was)
     {
         var name = store.Known(email); // 이메일 꼴이 아니면 여기서 거절
         var knock = new Knock
@@ -40,11 +44,37 @@ sealed class Knocks(Store store, Action<string> changed)
             Clean();
             // 방금 돌려보낸 이메일로는 잠깐 다시 묻지 않고, 그렇다고 바로 알려 줌.
             if (knocks.Exists(k => k.Email == knock.Email && k.No is { } no && no + Rest > DateTimeOffset.UtcNow)) throw new Refused(403, "모아 주인이 방금 돌려보냈습니다. 1분 뒤에 다시 물어볼 수 있습니다.");
-            knocks.RemoveAll(k => k.Email == knock.Email);
+            // 이메일만 아는 남이 되풀이해 물어도 먼저 물은 사람의 것을 지우지 않음.
+            // 넘치면 가장 나중 것을 새것으로 갈음해, 먼저 물은 사람과 방금 물은 사람이 모두 보이게 함.
+            knocks.RemoveAll(k => k.Id == was && k.Email == knock.Email && k.Code is null);
+            if (knocks.Count(k => k.Email == knock.Email && k is { Code: null, No: null }) >= Most)
+                knocks.Remove(knocks.FindLast(k => k.Email == knock.Email && k is { Code: null, No: null })!);
             knocks.Add(knock);
+            // 주인에게는 처음 몇 번만 바로 알리고, 그 뒤로는 모아서 점점 뜸하게 알림. 번호표를 붙여 갈음한 것도 셈.
+            var count = told.TryGetValue(knock.Email, out var last) && last.At + Life > DateTimeOffset.UtcNow ? last.Count : 0;
+            if (count >= Most)
+            {
+                if (telling.Add(knock.Email)) _ = Tell(knock, TimeSpan.FromSeconds(5 << Math.Min(count - Most, 5)));
+                return (knock.Id, knock.Number);
+            }
+            told[knock.Email] = (DateTimeOffset.UtcNow, count + 1);
         }
         changed(knock.Name);
         return (knock.Id, knock.Number);
+    }
+
+    /// <summary>되풀이해 묻는 것은 모아서 한 번에 알림.</summary>
+    async Task Tell(Knock knock, TimeSpan after)
+    {
+        await Task.Delay(after);
+        lock (gate)
+        {
+            telling.Remove(knock.Email);
+            Clean();
+            if (!knocks.Exists(k => k.Email == knock.Email && k is { Code: null, No: null })) return; // 그사이 주인이 답했음
+            told[knock.Email] = (DateTimeOffset.UtcNow, told.GetValueOrDefault(knock.Email).Count + 1);
+        }
+        changed(knock.Name);
     }
 
     /// <summary>들였으면 한 번 쓰는 초대 코드. 아직이면 null.</summary>
@@ -75,7 +105,11 @@ sealed class Knocks(Store store, Action<string> changed)
         {
             Clean();
             var knock = knocks.Find(k => k.Key == key && k is { Code: null, No: null }) ?? throw new Refused(404, "이미 지나간 물음입니다.");
-            if (yes) knock.Code = store.NewInvite(owner: false, Life, email: knock.Email);
+            if (yes)
+            {
+                knock.Code = store.NewInvite(owner: false, Life, email: knock.Email);
+                knocks.RemoveAll(k => k != knock && k.Email == knock.Email); // 들였으니 나머지 물음은 더 볼 것이 없음
+            }
             else knock.No = DateTimeOffset.UtcNow;
             return knock.Name;
         }

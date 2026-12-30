@@ -20,7 +20,7 @@ static partial class App
 
     record JoinBody(string? Code, string? Name, string? Email);
     record NameBody(string? Name, string? Email);
-    record KnockBody(string? Email);
+    record KnockBody(string? Email, string? Was);
     record DecideBody(bool Yes);
     record RoomBody(string? Name, string[]? Members, bool Direct);
     record RoomChange(string? Name, string[]? Add);
@@ -178,7 +178,7 @@ static partial class App
         });
 
         var knocks = new Knocks(store, name => { hub.Send(new { type = "people" }); push.Knock(name); });
-        app.MapPost("/api/knock", (KnockBody body) => { var (id, number) = knocks.Add(body.Email); return new { id, number }; });
+        app.MapPost("/api/knock", (KnockBody body) => { var (id, number) = knocks.Add(body.Email, body.Was); return new { id, number }; });
         app.MapGet("/api/knock/{id}", (string id) => new { code = knocks.Answer(id) });
         app.MapPost("/api/knocks/{key}", (string key, DecideBody body, HttpContext c) =>
         {
@@ -239,9 +239,11 @@ static partial class App
         {
             Owner(c);
             var road = (relay.Url ?? cloud.Url) ?? throw new Refused(409, "아직 클라우드에 이어지지 않았습니다. 이어진 다음 다시 눌러 주세요.");
+            // 이미 있는 사람의 이메일이면 새 사람이 아니라 그 사람으로 들어오게 됨. 주인이 알고서 member를 붙여 다시 물을 때만 만듦.
+            if (email is not null && member is null && store.Holder(email) is { } holder) return Results.Json(new { taken = new { holder.Id, holder.Name } });
             var url = $"{road}#join={store.NewInvite(owner: false, TimeSpan.FromDays(email is null ? 1 : 7), member, email, new Uri(road).Authority)}";
             log.Add(Me(c), "invite");
-            return new { url };
+            return Results.Json(new { url });
         });
         app.MapDelete("/api/invites/{id}", (string id, HttpContext c) =>
         {

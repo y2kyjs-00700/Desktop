@@ -84,7 +84,7 @@ sealed class Window(string[] args) : NSApplicationDelegate
     }
 
     /// <summary>화면 제목이 "(3) 모아"이면 안 읽은 것이 셋.</summary>
-    static int Unread(WKWebView view) => view.Title is ['(', ..] title && int.TryParse(title[1..].Split(')')[0], out var n) ? n : 0;
+    static int Unread(WKWebView view) => view.Title is ['(', ..] title && int.TryParse(title[1..].Split(')')[0], out var n) ? Math.Clamp(n, 0, 9999) : 0; // 들어간 모아가 보낸 수라 얼마든지 클 수 있음
     void Badge() => NSApplication.SharedApplication.DockTile.BadgeLabel = views.Values.Sum(Unread) is > 0 and var n ? $"{n}" : null!;
 
     // ── 다른 사람의 모아 ──

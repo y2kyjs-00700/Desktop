@@ -59,7 +59,7 @@
 - 여러 사람의 모아에 함께 들어가 있을 수 있습니다. 왼쪽 아래 단추로 오가고, 어느 쪽을 보고 있어도 전화와 알림이 오고 하던 말도 끊기지 않습니다.
 - 메일 말고 주소를 복사해 보내거나, 옆에 있는 사람에게 화면의 그림을 아이폰 사진기로 비추게 해도 됩니다.
 - 아이폰을 바꾸거나 로그인이 풀린 사람은 모아 주소를 열고 이메일을 적습니다. 주인 화면에 같은 번호가 뜨면 들이면 됩니다.
-- **내 클라우드에 보관**을 누르면 함께 쓰는 파일과 내 대화를 내 이메일 계정의 클라우드(아이클라우드, 원드라이브, 구글 드라이브, 드롭박스)에도 한 벌 둡니다. 맥이 고장 나도 남고, 맥이 꺼져 있을 때도 아이폰에서 볼 수 있습니다.
+- **내 클라우드에 보관**을 누르면 함께 쓰는 파일과 내 대화를(대화에 붙인 사진과 파일까지) 내 이메일 계정의 클라우드(아이클라우드, 원드라이브, 구글 드라이브, 드롭박스)에도 한 벌 둡니다. 맥이 고장 나도 남고, 맥이 꺼져 있을 때도 아이폰에서 볼 수 있습니다.
 
 ## 알아 둘 것
 
@@ -103,7 +103,7 @@
 
     app/build.sh                                               # 모아 앱 다시 만들기
     app/pack.sh                                                # 그 앱으로 모아.pkg와 모아.dmg 만들기
-    dotnet build -c Release && node --test test/e2e.mjs test/guard.mjs test/guests.mjs test/iphone.mjs        # 시험
+    dotnet build -c Release && node --test test/e2e.mjs test/guard.mjs test/guests.mjs test/iphone.mjs test/screen.mjs        # 시험. screen은 맥에 깔린 크롬으로 돌리고, 없으면 건너뜀
 
 처음 `app/build.sh`를 돌리면 맥 창을 만드는 마이크로소프트 도구를 `.mac-tools`에 받습니다.
 `App.cs`는 본체, `Store.cs`는 대화, `Files.cs`는 파일, `Cloud.cs`는 클라우드, `Signpost.cs`는 바뀐 주소 알리기, `Keeper.cs`는 내 클라우드에 보관, `Knocks.cs`는 이메일로 다시 들어오기, `Relay.cs`와 `Connector.cs`는 내 서버로 잇기, `Guests.cs`는 다른 사람의 모아에 들어가기, `Voice.cs`는 말하기와 전화(화면은 `ui/voice.js`, 음성 메시지는 `ui/record.js`), `ui/`는 화면, `app/Window.cs`는 맥 창입니다.

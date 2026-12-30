@@ -1,5 +1,5 @@
 // 앱끼리 만나기 시험: 다른 컴퓨터의 모아로 내 모아에 들어와 쓰고, 주소가 바뀌어도 따라오는지.
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -82,6 +82,26 @@ test('다른 사이트는 못 쓰고, 그쪽이 보낸 화면은 돌지 않고, 
   bad.close(); bad.closeAllConnections();
 });
 
+test('다른 모아인 척해도 진짜가 목록에서 밀려나지 않음', async () => {
+  const real = new Person(`http://localhost:${kept()[0].port}`), pass = { pass: 'b'.repeat(48) };
+  real.cookie = guest.cookie;
+  const way = await real.ok('PUT', '/api/way', pass);
+  await until(() => kept()[0].sign === way.sign, '진짜의 서명');
+  let inside = false;
+  const fake = createServer((q, r) => r.writeHead(inside ? 200 : 401, { 'content-type': 'application/json' }).end(JSON.stringify(q.url === '/api/way' ? way : { error: 'x', people: [{ name: '지선', owner: true }] })));
+  await new Promise(done => fake.listen(0, 'localhost', done));
+  after(() => { fake.close(); fake.closeAllConnections(); });
+  await stop(app);
+  app = await other(`http://localhost:${fake.address().port}/#join=abc123`);
+  inside = true;
+  const before = kept(), lured = new Person(new URL(placeAt(app)).origin);
+  await lured.ok('PUT', '/api/way', pass);
+  await until(() => kept().at(-1).sign === way.sign, '가짜가 진짜의 서명을 댐');
+  await sleep(1000);
+  assert.deepEqual(kept().map(p => p.id), before.map(p => p.id));
+  assert.equal((await real.ok('GET', '/api/state')).me.name, '민수');
+});
+
 test('껐다 켜도 들어가 있고, 그쪽 주소가 바뀌면 저절로 따라감', async () => {
   await stop(app);
   app = await other();
@@ -99,6 +119,19 @@ test('껐다 켜도 들어가 있고, 그쪽 주소가 바뀌면 저절로 따�
   assert.equal(away.status, 503);
   assert.match((await away.json()).error, /지선 님의 컴퓨터에 닿지 않습니다/);
   await stop(app);
+});
+
+test('같은 모아에 새 주소로 다시 초대받으면 옛것은 치움', async () => {
+  const next = await freePort(), third = await start(['relay', '--port', next], /중계가/), url = `http://localhost:${next}`, old = kept()[0].id;
+  await joinAt(url);
+  app = await other((await owner.ok('POST', '/api/invites')).url);
+  const again = new Person(new URL(placeAt(app)).origin);
+  await again.ok('POST', '/api/join', { code: codeIn(placeAt(app)), name: '민수 둘', email: 'minsu2@example.com' });
+  await again.ok('PUT', '/api/way', { pass: 'c'.repeat(48) });
+  await until(() => !kept().some(p => p.id === old), '알림판으로 확인하고 옛것을 치움');
+  assert.ok(kept().some(p => p.url === url));
+  await stop(app);
+  await stop(third);
 });
 
 test('잘못된 주소는 까닭을 말해 줌', async () => {

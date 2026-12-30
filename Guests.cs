@@ -74,14 +74,29 @@ sealed partial class Guests(string data, Func<string?> ours) : IAsyncDisposable
     {
         var visit = await Visit.Open(place, (was, now) =>
         {
-            string? twin = null; // 새 주소로 다시 초대받아 같은 모아에 두 번 들어간 것
-            if (was.Sign is null && now.Sign is not null) twin = All.FirstOrDefault(p => p.Id != now.Id && p.Sign == now.Sign)?.Id;
             Save();
-            if (twin is not null) _ = Forget(twin).ContinueWith(_ => Changed(), TaskScheduler.Default);
-            else if (was.Name != now.Name) Changed();
+            if (was.Sign is null && now.Sign is not null && All.FirstOrDefault(p => p.Id != now.Id && p.Sign == now.Sign) is { } twin) _ = Merge(twin, now);
+            if (was.Name != now.Name) Changed();
         });
         lock (open) open[place.Id] = visit;
         return visit.Place;
+    }
+
+    /// <summary>
+    /// 새 주소로 다시 초대받아 같은 모아에 두 번 들어갔으면 앞의 것을 치움. 서명 이름은 그 모아에 들어간 사람이면 누구나 알아 흉내 낼 수 있으므로,
+    /// 앞의 모아가 알림판에 서명해 적은 지금 주소가 새로 들어간 그 주소일 때만 같은 모아로 봄.
+    /// </summary>
+    async Task Merge(Place was, Place now)
+    {
+        if (was is not { Boards: { } boards, Sign: { } sign, Key: { } key }) return;
+        for (var i = 0; i < 3; i++)
+        {
+            if (i > 0) await Task.Delay(TimeSpan.FromSeconds(10)); // 갓 바뀐 주소는 아직 안 적혀 있을 수 있음
+            if (await Signpost.Find(boards, sign, key, CancellationToken.None) != now.Url) continue;
+            await Forget(was.Id);
+            Changed();
+            return;
+        }
     }
 
     void Save()

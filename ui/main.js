@@ -1,6 +1,8 @@
 'use strict';
 // 들어오기, 화면 바꾸기, 바로바로 알림 받기
 let tab, socket, wait = 500;
+let heardAt = 0, beats = false, quietLimit = 40000; // 모아가 15초마다 살아 있다는 말(beat)을 보냄. 예전 모아는 보내지 않으므로 한 번 들은 다음에만 따짐
+let patience = 8000; // 다시 이을 때 답을 기다리는 동안. 소리 없이 죽은 줄로 물으면 답이 영영 오지 않음
 
 function show(name) {
   tab = localStorage.tab = name;
@@ -26,32 +28,58 @@ $('me').onclick = () => {
 };
 
 // ── 상태 ──
-let chain = Promise.resolve(), held;
+let chain = Promise.resolve(), held, asking, turn = 0;
 const watching = new Set([lookVoice]); // 상태가 바뀔 때마다 부를 것
-/** 지금 상태를 새로 받음. 받는 동안 온 알림은 잠깐 쥐고 있다가 그 위에 얹음. */
-function refresh() {
-  return chain = chain.catch(() => { }).then(async () => {
-    held = [];
-    try {
-      state = await api('GET', '/api/state');
-    } finally {
-      const late = held;
-      held = undefined;
-      if (state) late.forEach(happened);
+/** 지금 상태를 새로 받음. 받는 사이에 길이 끊겼으면, 이미 한 일이 안 된 것처럼 보이지 않게 잠깐 기다려 이어진 다음 다시 받음. */
+async function refresh() {
+  for (const end = Date.now() + 8000; ;) {
+    const mine = turn;
+    try { return await load(30000); } catch (error) {
+      if (error.status && !cutOff(error.status)) throw error;
+      while (state && mine === turn && Date.now() < end) await new Promise(done => setTimeout(done, 200)); // 다시 잇기 시작할 때까지
+      if (!state || Date.now() >= end) throw error;
     }
-    $('me').replaceChildren(face(state.me));
-    $('me').title = `${state.me.name} (이름과 이메일 바꾸기)`;
-    drawRooms();
-    if (room && !here()) { room = undefined; await openRoom(state.rooms[0].id, true); }
-    else if (room) { drawTop(); drawTalk(); }
-    for (const look of watching) look();
-    drawKnocks();
-    stayAwake();
-    if (tab === 'people') await drawPeople();
+  }
+}
+/** 받는 동안 온 알림은 잠깐 쥐고 있다가 그 위에 얹음. within: 물을 때마다 기다리는 동안 */
+function load(within) {
+  const mine = turn;
+  return chain = chain.catch(() => { }).then(async () => {
+    if (mine !== turn) throw new Error('다시 잇는 중입니다. 잠시 뒤에 다시 해 주세요.');
+    const stop = asking = new AbortController();
+    let timer;
+    // 하나라도 죽은 줄에 걸리면 뒤의 것을 모두 막으므로, 물을 때마다 때를 새로 재고 다시 이을 때는 함께 버림.
+    const limit = () => { clearTimeout(timer); timer = setTimeout(() => stop.abort(), within); return stop.signal; };
+    try { await redraw(limit); } finally { clearTimeout(timer); }
   });
 }
+async function redraw(limit) {
+  held = [];
+  try {
+    state = await api('GET', '/api/state', undefined, limit());
+  } finally {
+    const late = held;
+    held = undefined;
+    if (state) late.forEach(happened);
+  }
+  $('me').replaceChildren(face(state.me));
+  $('me').title = `${state.me.name} (이름과 이메일 바꾸기)`;
+  drawRooms();
+  if (room && !here()) {
+    const lost = room;
+    room = undefined;
+    try { await openRoom(state.rooms[0].id, true, limit); } catch (error) { room ??= lost; throw error; } // 다음에 다시 엶
+  }
+  else if (room) { drawTop(); drawTalk(); }
+  for (const look of watching) look();
+  drawKnocks();
+  stayAwake();
+  if (tab === 'people') await drawPeople(limit());
+}
 let soonTimer;
-const soon = () => { clearTimeout(soonTimer); soonTimer = setTimeout(safely(refresh), 80); };
+const soon = () => { clearTimeout(soonTimer); soonTimer = setTimeout(safely(async () => {
+  try { await refresh(); } catch (error) { if (error.status || socket?.readyState === 1) throw error; } // 끊겨 있으면 띠가 알려 주고, 이어질 때 새로 받음
+}), 80); };
 
 function happened(event) {
   if (held) return held.push(event);
@@ -63,6 +91,7 @@ function happened(event) {
     case 'files': filesChanged(); break;
     case 'talk': talked(event); break;
     case 'voice': voiced(event); break;
+    case 'beat': beats = true; break;
     default: soon(); // rooms, people
   }
 }
@@ -80,29 +109,67 @@ async function connect() {
     wait = Math.min(wait * 1.7, 12000);
   };
   // 웹소켓은 거절당한 까닭을 알려 주지 않으므로, 내보내졌는지는 이것으로 앎.
+  // 처음에는 짧게, 거듭 안 되면 길이 느린 것으로 보고 넉넉히 기다림.
+  const within = missed < 4 ? patience : Math.max(patience, 30000);
   let ticket = '';
-  try { await refresh(); if (roof()) ticket = `?ticket=${(await api('POST', '/api/ticket')).ticket}`; } catch { return again(); }
+  // 죽은 줄로 물어 둔 것이 앞을 막고 있으면 새로 물을 수 없으므로 버림.
+  turn++;
+  asking?.abort();
+  // 브라우저는 한 곳에 줄을 여섯까지 쥐고 있다가 다시 씀. 끊긴 적이 있으면 나머지 다섯도 함께 써 보아, 죽었으면 한꺼번에 버리고 다음에는 새 줄로 묻게 함.
+  if (missed) for (let i = 0; i < 5; i++) reach('/api/state', { method: 'HEAD', signal: AbortSignal.timeout(within) }).catch(() => { });
+  try { await load(within); if (roof()) ticket = `?ticket=${(await api('POST', '/api/ticket', undefined, AbortSignal.timeout(within))).ticket}`; } catch { return again(); }
+  beats = false;
   const mine = socket = new WebSocket(`${(roof() || location.origin).replace(/^http/, 'ws')}/api/live${ticket}`);
+  setTimeout(() => { if (mine.readyState === 0) mine.close(); }, within); // 닫으면 onclose가 다시 이음
   mine.onopen = safely(async () => {
+    let refused;
+    tellShown();
+    // 끊긴 사이에 온 것은 여기서 메움. 처음 이을 때도 마찬가지.
+    try {
+      await load(within);
+      await catchUp(within);
+    } catch (error) {
+      if (socket !== mine || mine.readyState !== 1) return; // 그사이 또 끊겼음. 다시 잇기는 onclose가 맡음
+      if (!error.status || cutOff(error.status)) {
+        mine.onmessage = mine.onclose = null; // 이어졌는데 메우지 못했으면 빠진 글이 생기므로 처음부터 다시
+        mine.close();
+        return again();
+      }
+      refused = error; // 길은 이어져 있고 모아가 거절한 것이므로 끊긴 것으로 보이지 않게 함
+    }
     wait = 500;
     missed = 0;
     clearTimeout(offlineTimer);
     offlineTimer = undefined;
     $('offline').hidden = true;
-    tellShown();
-    // 끊긴 사이에 온 것은 여기서 메움. 처음 이을 때도 마찬가지.
-    await refresh();
-    await catchUp();
+    if (refused) throw refused;
     if (tab === 'files') await loadFiles();
   });
   mine.binaryType = 'arraybuffer';
-  mine.onmessage = event => typeof event.data === 'string' ? happened(JSON.parse(event.data)) : carried(event.data);
+  mine.onmessage = event => { heardAt = Date.now(); typeof event.data === 'string' ? happened(JSON.parse(event.data)) : carried(event.data); };
   mine.onclose = again;
 }
+/** 끊겼다는 말 없이 죽은 연결을 버리고 새로 이음. */
+function relink() {
+  const dead = socket;
+  dead.onmessage = dead.onclose = null;
+  dead.close();
+  missed ||= 1;
+  offlineTimer ??= setTimeout(() => { $('offline').hidden = false; }, 1200);
+  connect();
+}
+const quiet = long => beats && socket?.readyState === 1 && Date.now() - heardAt > long;
+setInterval(() => { if (quiet(quietLimit)) relink(); }, 1000);
 /** 끊긴 채로 다시 열거나 인터넷이 돌아오면 기다리지 않고 바로 이음. */
 function hurry() {
   wait = 500;
-  if (!retry || document.hidden) return;
+  if (document.hidden) return;
+  if (!retry) {
+    // 이어져 있는 듯해도 오래 못 들었으면 살펴봄. 멈춰 있던 동안 온 것은 바로 들어오므로 잠깐이면 앎.
+    const mine = socket, since = heardAt;
+    if (quiet(20000)) setTimeout(() => { if (socket === mine && mine.readyState === 1 && heardAt === since) relink(); }, 3000);
+    return;
+  }
   clearTimeout(retry);
   missed = Math.max(missed, 3);
   connect();
@@ -146,7 +213,8 @@ const byMail = why => door('이메일로 들어가기', `${why ? `${why} ` : ''}
 let knocking;
 /** 주인에게 들어가도 되는지 묻고, 들일 때까지 기다림. */
 async function knock(email) {
-  const { id, number } = await api('POST', '/api/knock', { email });
+  const { id, number } = await api('POST', '/api/knock', { email, was: localStorage.knock });
+  localStorage.knock = id; // 다시 물을 때 앞의 물음을 갈음함
   localStorage.mail = email;
   $('notice').hidden = true;
   door('주인에게 물어보고 있습니다', '모아 주인이 들이면 이 화면이 저절로 열립니다. 이 화면을 닫지 마세요.');
@@ -164,6 +232,7 @@ async function knock(email) {
 function leave() {
   state = undefined;
   endTalk();
+  endVoice();
   room = undefined;
   socket?.close();
   byMail('모아에서 나왔습니다.');

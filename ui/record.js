@@ -68,9 +68,20 @@ function endVoice() {
   if (mine?.recorder?.state !== 'inactive') mine?.recorder?.stop();
   stopTracks(mine?.mic);
 }
+/** 녹음하다 다른 방으로 옮겼을 때. 엉뚱한 방으로 가지 않게 물어보고, 그만두면 이어서 녹음함. */
+async function sureOf(mine) {
+  const to = state.rooms.find(r => r.id === mine.to), since = Date.now(), going = mine.recorder.state === 'recording';
+  if (!to) { endVoice(); notice('녹음을 시작한 대화방에서 나와서 보낼 수 없습니다.'); return false; }
+  if (going) mine.recorder.pause();
+  const yes = await sheet({ title: `${roomName(to)} 방으로 보낼까요?`, ok: '보내기', body: el('p', {}, `지금 보고 있는 방이 아니라 ${roomName(to)} 방에서 녹음을 시작했습니다.`) });
+  if (taking !== mine) return false;
+  if (!yes && going) { mine.recorder.resume(); mine.at += Date.now() - since; }
+  return yes;
+}
 async function sendVoice() {
   const mine = taking, long = tookFor(mine);
   if (long < .7) { endVoice(); return notice('너무 짧습니다. 말을 다 한 다음 보내기를 눌러 주세요.'); }
+  if (mine.to !== room && !await sureOf(mine)) return;
   const whole = new Promise(done => { mine.recorder.onstop = done; });
   endVoice();
   await whole;

@@ -19,12 +19,14 @@ sealed class Files : IDisposable
     {
         RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint,
     };
+    /// <summary>숨은 것까지 모두. 링크는 따라가면 바깥 것을 건드리게 되므로 뺌.</summary>
+    static readonly EnumerationOptions Whole = new() { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
     static readonly HashSet<string> PictureTypes = new([".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic"], StringComparer.OrdinalIgnoreCase);
 
     readonly string root, versions, uploads, trash;
     readonly Lock gate = new();
-    readonly FileSystemWatcher watcher;
-    readonly Timer settle;
+    FileSystemWatcher? watcher;
+    readonly Timer settle, look;
 
     public Files(string folder, string data, Action changed)
     {
@@ -34,24 +36,56 @@ sealed class Files : IDisposable
         uploads = Path.Combine(root, ".moa-uploads");
         trash = Path.Combine(root, ".moa-trash");
         foreach (var path in new[] { root, versions, uploads }) Directory.CreateDirectory(path);
-        foreach (var left in Directory.EnumerateFiles(uploads)) File.Delete(left); // 올리다 끊긴 조각
+        foreach (var left in Directory.EnumerateFiles(uploads)) // 올리다 끊긴 조각
+        {
+            Disk.Unlock(left);
+            try { File.Delete(left); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.Error.WriteLine($"치우지 못한 조각: {e.Message}"); } // 조각 하나 때문에 켜지지 않으면 안 됨
+        }
 
         settle = new Timer(_ => changed());
-        watcher = new FileSystemWatcher(root) { IncludeSubdirectories = true };
+        Watch();
+        // 외장 디스크를 뽑거나 폴더를 옮기면 지켜보던 것이 끊기고, 돌아와도 저절로 이어지지 않음.
+        var gone = false;
+        look = new Timer(_ =>
+        {
+            try
+            {
+                if (!Directory.Exists(root)) gone = true;
+                else if (gone)
+                {
+                    Watch();
+                    gone = false;
+                    settle.Change(300, Timeout.Infinite);
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or ObjectDisposedException) { } // 그사이 또 없어졌으면 다음에
+            try { look!.Change(2000, Timeout.Infinite); } catch (ObjectDisposedException) { }
+        });
+        look.Change(2000, Timeout.Infinite);
+    }
+
+    void Watch()
+    {
+        var one = new FileSystemWatcher(root) { IncludeSubdirectories = true };
         void Later(object? s, FileSystemEventArgs e)
         {
             if (e.Name?.StartsWith(".moa-uploads", StringComparison.Ordinal) != true) settle.Change(300, Timeout.Infinite);
         }
-        watcher.Created += Later;
-        watcher.Changed += Later;
-        watcher.Deleted += Later;
-        watcher.Renamed += Later;
-        watcher.EnableRaisingEvents = true;
+        one.Created += Later;
+        one.Changed += Later;
+        one.Deleted += Later;
+        one.Renamed += Later;
+        try { one.EnableRaisingEvents = true; }
+        catch { one.Dispose(); throw; }
+        watcher?.Dispose();
+        watcher = one;
     }
 
     public void Dispose()
     {
-        watcher.Dispose();
+        look.Dispose();
+        watcher?.Dispose();
         settle.Dispose();
     }
 
@@ -262,17 +296,28 @@ sealed class Files : IDisposable
             {
                 // 옮기지 않고 베껴 두므로, 도중에 꺼져도 제자리의 파일은 늘 온전함. APFS에서는 베끼는 것도 바로 끝남.
                 Directory.CreateDirectory(kept);
-                File.Copy(target, Path.Combine(kept, DateTime.UtcNow.Ticks.ToString("D19")));
+                var copy = Path.Combine(kept, DateTime.UtcNow.Ticks.ToString("D19"));
+                File.Copy(target, copy);
+                Disk.Unlock(copy); // 잠긴 파일을 베낀 것은 함께 잠겨, 나중에 되돌리거나 치울 수 없음
             }
             File.Move(temp, target, overwrite: true);
             if (Directory.Exists(kept))
-                foreach (var old in Directory.GetFiles(kept).OrderDescending(StringComparer.Ordinal).Skip(KeepVersions)) File.Delete(old);
+                foreach (var old in Directory.GetFiles(kept).OrderDescending(StringComparer.Ordinal).Skip(KeepVersions))
+                {
+                    Disk.Unlock(old);
+                    File.Delete(old);
+                }
         }
         return Relative(target);
     }
 
     string VersionFolder(string full) =>
         Path.Combine(versions, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Relative(full).ToLowerInvariant()))));
+
+    /// <summary>휴지통에 있는 것의 이전 버전을 두는 곳. 지운 자리에 다른 파일이 와도 섞이거나 없어지지 않게 따로 둠.</summary>
+    string Shelf(string id) => Path.Combine(versions, $"trash-{id}");
+
+    static List<string> Inside(string full) => Directory.Exists(full) ? [.. new DirectoryInfo(full).EnumerateFiles("*", Deep).Select(f => f.FullName)] : [full];
 
     public List<Version> Versions(string? path)
     {
@@ -294,10 +339,12 @@ sealed class Files : IDisposable
         try
         {
             File.Copy(OldFile(path, id), temp);
+            Disk.Unlock(temp);
             return Put(temp, path);
         }
         finally
         {
+            Disk.Unlock(temp);
             File.Delete(temp);
         }
     }
@@ -316,13 +363,12 @@ sealed class Files : IDisposable
             if (!Directory.Exists(Path.GetDirectoryName(target))) throw new Refused(404, "옮길 폴더가 없습니다.");
             var folder = Directory.Exists(source);
             // 이전 버전은 경로로 찾으므로 함께 옮김.
-            var moved = folder ? new DirectoryInfo(source).EnumerateFiles("*", Deep).Select(f => f.FullName).ToList() : [source];
-            var pairs = moved.Select(f => (Old: VersionFolder(f), New: VersionFolder(target + f[source.Length..]))).Where(p => Directory.Exists(p.Old) && p.Old != p.New).ToList();
+            var pairs = Inside(source).Select(f => (Old: VersionFolder(f), New: VersionFolder(target + f[source.Length..]))).Where(p => Directory.Exists(p.Old) && p.Old != p.New).ToList();
             if (folder) Directory.Move(source, target);
             else File.Move(source, target);
             foreach (var (old, now) in pairs)
             {
-                if (Directory.Exists(now)) Directory.Delete(now, recursive: true); // 그 자리에 전에 있던 다른 파일의 것
+                if (Directory.Exists(now)) Erase(now); // 그 자리에 전에 있던 다른 파일의 것
                 Directory.Move(old, now);
             }
             return Relative(target);
@@ -350,9 +396,12 @@ sealed class Files : IDisposable
             var size = folder ? new DirectoryInfo(source).EnumerateFiles("*", Deep).Sum(f => f.Length) : new FileInfo(source).Length;
             Directory.CreateDirectory(Path.Combine(trash, id));
             Disk.Replace(Path.Combine(trash, id + ".json"), new Trashed(id, Relative(source), by, DateTimeOffset.UtcNow, folder, size));
+            var old = Inside(source).Select(VersionFolder).Where(Directory.Exists).ToList();
             var kept = Path.Combine(trash, id, Path.GetFileName(source));
             if (folder) Directory.Move(source, kept);
             else File.Move(source, kept);
+            if (old.Count > 0) Directory.CreateDirectory(Shelf(id));
+            foreach (var one in old) Directory.Move(one, Path.Combine(Shelf(id), Path.GetFileName(one)));
             return Relative(source);
         }
     }
@@ -362,7 +411,11 @@ sealed class Files : IDisposable
         if (!Directory.Exists(trash)) return [];
         var all = Directory.GetFiles(trash, "*.json").SelectMany(Disk.Lines<Trashed>)
             .Where(t => Directory.Exists(Path.Combine(trash, t.Id)) && Directory.EnumerateFileSystemEntries(Path.Combine(trash, t.Id)).Any()).ToList();
-        foreach (var old in all.Where(t => t.At + KeepTrash < DateTimeOffset.UtcNow)) Purge(old.Id);
+        foreach (var old in all.Where(t => t.At + KeepTrash < DateTimeOffset.UtcNow))
+        {
+            try { Purge(old.Id); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.Error.WriteLine($"비우지 못한 휴지통: {e.Message}"); } // 하나를 못 비워도 나머지는 보이고 되돌릴 수 있어야 함
+        }
         return [.. all.Where(t => t.At + KeepTrash >= DateTimeOffset.UtcNow).OrderByDescending(t => t.At)];
     }
 
@@ -378,6 +431,19 @@ sealed class Files : IDisposable
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             if (item.Folder) Directory.Move(kept, target);
             else File.Move(kept, target);
+            if (Directory.Exists(Shelf(id)))
+                foreach (var file in Inside(target))
+                {
+                    var old = Path.Combine(Shelf(id), Path.GetFileName(VersionFolder(Path.Combine(root, item.Path) + file[target.Length..])));
+                    if (!Directory.Exists(old)) continue;
+                    var now = VersionFolder(file);
+                    if (!Directory.Exists(now)) { Directory.Move(old, now); continue; }
+                    foreach (var one in Directory.GetFiles(old))
+                    {
+                        Disk.Unlock(one); // 잠긴 파일의 예전 버전은 함께 잠겨 있음
+                        File.Move(one, Path.Combine(now, Path.GetFileName(one)), overwrite: true);
+                    }
+                }
             Purge(id);
             return Relative(target);
         }
@@ -395,8 +461,15 @@ sealed class Files : IDisposable
 
     void Purge(string id)
     {
-        Directory.Delete(Path.Combine(trash, id), recursive: true);
+        foreach (var full in new[] { Path.Combine(trash, id), Shelf(id) }.Where(Directory.Exists)) Erase(full);
         File.Delete(Path.Combine(trash, id + ".json"));
+    }
+
+    /// <summary>잠긴 것이 들어 있어도 폴더째 지움.</summary>
+    static void Erase(string full)
+    {
+        foreach (var one in Directory.EnumerateFileSystemEntries(full, "*", Whole)) Disk.Unlock(one);
+        Directory.Delete(full, recursive: true);
     }
 
     // ── 여러 개를 한꺼번에 받기 ──

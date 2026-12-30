@@ -18,6 +18,8 @@ sealed class Hub
         public Channel<(byte[] Bytes, bool Sound)> Queue { get; } = Channel.CreateBounded<(byte[], bool)>(256);
     }
 
+    /// <summary>아무 일이 없어도 가끔 보내는 말. 화면은 이것이 오래 안 오면 끊긴 줄 알고 다시 이음(ui/main.js).</summary>
+    static readonly byte[] Beat = JsonSerializer.SerializeToUtf8Bytes(new { type = "beat" });
     const int MaxSaid = 64 << 10;
     readonly ConcurrentDictionary<Client, byte> clients = [];
 
@@ -73,6 +75,7 @@ sealed class Hub
         {
             if (!welcome()) { socket.Abort(); return; }
             Send(new { type = "people" });
+            using var beat = new Timer(_ => client.Queue.Writer.TryWrite((Beat, false)), null, TimeSpan.Zero, TimeSpan.FromSeconds(15));
             var buffer = new byte[1024];
             var length = 0;
             while (true)

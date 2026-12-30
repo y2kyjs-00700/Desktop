@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -59,6 +60,25 @@ static class Disk
         }
         File.Move(file + ".new", file, overwrite: true);
     }
+
+    /// <summary>파인더에서 잠근 표시만 풂. 잠긴 파일은 베낀 것도 잠겨 이름을 바꾸거나 지울 수 없음. 다른 표시(맥이 압축해 둔 것 따위)까지 지우면 내용이 빈 것으로 읽힘.</summary>
+    public static void Unlock(string file)
+    {
+        const uint locked = 0x2 | 0x4; // UF_IMMUTABLE, UF_APPEND
+        if (!OperatingSystem.IsMacOS()) return;
+        var ask = new Ask { Count = 5, Common = 0x40000 }; // ATTR_CMN_FLAGS
+        var got = new uint[2]; // 길이, 표시
+        if (getattrlist(file, ref ask, got, sizeof(uint) * 2, 0) == 0 && (got[1] & locked) != 0) _ = chflags(file, got[1] & ~locked);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct Ask { public ushort Count, Reserved; public uint Common, Volume, Folder, File, Fork; }
+
+    [DllImport("libSystem.dylib")]
+    static extern int getattrlist([MarshalAs(UnmanagedType.LPUTF8Str)] string path, ref Ask ask, [Out] uint[] got, nuint size, uint options);
+
+    [DllImport("libSystem.dylib")]
+    static extern int chflags([MarshalAs(UnmanagedType.LPUTF8Str)] string path, uint flags);
 
     /// <summary>앞에도 줄을 바꿔, 전에 쓰다 만 줄이 있어도 이번 것은 온전하게 함.</summary>
     public static void Append<T>(string file, T value) => File.AppendAllText(file, $"\n{JsonSerializer.Serialize(value, Json)}\n");
@@ -180,7 +200,9 @@ sealed class Store : IDisposable
             if (email is not null)
             {
                 email = Mail(email);
-                if (state.Members.Find(m => m.Email == email) is { } known) (member, email) = (known.Id, null);
+                var known = state.Members.Find(m => m.Email == email);
+                if (member is not null && known?.Id != member) throw new Refused(409, "그사이 그 이메일을 쓰는 사람이 바뀌었습니다. 사람 화면에서 확인한 다음 다시 해 주세요.");
+                if (known is not null) (member, email) = (known.Id, null);
             }
             var code = Secret();
             state.Invites.RemoveAll(i => i.Until < DateTimeOffset.UtcNow || owner && i.Owner || email is not null && i.Email == email); // 같은 사람에게 다시 보내면 앞의 것은 못 씀
@@ -200,6 +222,13 @@ sealed class Store : IDisposable
     {
         var clean = Mail(email);
         lock (gate) return state.Members.Find(m => m.Email == clean)?.Name ?? state.Invites.Find(i => i.Email == clean && i.Until > DateTimeOffset.UtcNow)?.Email;
+    }
+
+    /// <summary>이 이메일을 쓰고 있는 사람. 이메일은 누구나 스스로 바꿀 수 있어, 그 이메일로 부르기 전에 주인이 보고 정하게 함.</summary>
+    public Member? Holder(string email)
+    {
+        var clean = Mail(email);
+        lock (gate) return state.Members.Find(m => m.Email == clean);
     }
 
     /// <summary>이름을 물어볼 때 함께 보일 것.</summary>
@@ -526,7 +555,7 @@ sealed class Store : IDisposable
     void Keep(Message message)
     {
         var list = Talk(message.Room);
-        var at = list.FindLastIndex(m => m.N == message.N);
+        var at = roomOf.ContainsKey(message.N) ? list.FindLastIndex(m => m.N == message.N) : -1; // 새 글까지 찾아 보면 켤 때 글 수의 제곱만큼 걸림
         if (at >= 0) list[at] = message;
         else list.Add(message);
         roomOf[message.N] = message.Room;
@@ -652,14 +681,14 @@ sealed class Store : IDisposable
         }
     }
 
-    /// <summary>주인이 보는 대화를 글로 적은 것. 주인이 없는 대화는 넣지 않음.</summary>
-    public List<(string Name, string Text)> Written()
+    /// <summary>주인이 보는 대화를 글로 적은 것과 거기 붙인 파일. 주인이 없는 대화는 넣지 않음.</summary>
+    public List<(string Name, string Text, List<Media> Attached)> Written()
     {
         lock (gate)
         {
             if (state.Members.Find(m => m.Owner) is not { } owner) return [];
             var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var all = new List<(string, string)>();
+            var all = new List<(string, string, List<Media>)>();
             foreach (var room in state.Rooms.Where(r => Sees(r, owner.Id) && Talk(r.Id).Count > 0))
             {
                 var name = room.Direct ? state.Members.Find(m => m.Id != owner.Id && room.Members!.Contains(m.Id))?.Name ?? "나간 사람" : room.Name;
@@ -673,7 +702,8 @@ sealed class Store : IDisposable
                     var said = m.Deleted ? "(지운 메시지)" : m.Media is null ? m.Text : $"[{m.Media.Name}] {m.Text}".TrimEnd();
                     text.Append($"{m.At.ToLocalTime():yyyy-MM-dd HH:mm}  {Called(m)}{(m.Note && !Voice.Written(said) ? " 님이 " : ": ")}{said}\n");
                 }
-                all.Add((name, text.ToString()));
+                // 같은 이름의 사진이 많으므로 글 번호를 앞에 붙임.
+                all.Add((name, text.ToString(), [.. Talk(room.Id).Where(m => m.Media is not null).Select(m => m.Media! with { Name = $"{m.N} {m.Media.Name}" })]));
             }
             return all;
         }
@@ -702,6 +732,7 @@ sealed class Store : IDisposable
         return kept;
     }
 
+    public string PathOf(Media kept) => Path.Combine(media, kept.Id);
     public void Discard(Media kept) => File.Delete(Path.Combine(media, kept.Id));
 
     public (string Path, string Name) MediaOf(Member me, long n)

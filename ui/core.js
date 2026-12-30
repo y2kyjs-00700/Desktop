@@ -115,19 +115,23 @@ const brief = at => daysAgo(at) === 0 ? time(at) : day(at);
 const when = at => `${day(at)} ${time(at)}`;
 
 // 서버에 묻기
-async function api(method, url, body) {
+/** signal을 주면 그것이 멈추라고 할 때 그만둠. */
+async function api(method, url, body, signal) {
   let response;
   try {
-    response = await reach(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+    response = await reach(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, signal });
   } catch {
     throw new Error('모아에 닿지 않습니다. 모아가 켜져 있는지 확인해 주세요.');
   }
   const data = await response.json().catch(() => ({}));
+  if (signal?.aborted) throw new Error('모아에 닿지 않습니다. 모아가 켜져 있는지 확인해 주세요.');
   if (response.ok) return data;
   if (response.status === 401 && state) leave();
   throw Object.assign(new Error(data?.error || '처리하지 못했습니다. 다시 해 주세요.'), { status: response.status });
 }
 const Piece = 24 * 2 ** 20;
+/** 모아가 아니라 그 앞의 길(클라우드, 내 서버)이 끊겨서 온 대답인지. */
+const cutOff = status => status >= 502 && status <= 504 || status >= 520 && status <= 530;
 /** 올리기. 큰 파일은 나눠서 올리고, 도중에 끊기면 받은 데부터 이어 감. */
 function put(url, file, progress) {
   let request, stopped = false, rest;
@@ -141,7 +145,7 @@ function put(url, file, progress) {
     request.onload = () => {
       let data = {};
       try { data = JSON.parse(request.responseText); } catch { }
-      request.status === 200 ? done(data) : fail(Object.assign(new Error(data.error || '올리지 못했습니다.'), { lost: request.status >= 502 && !data.error }));
+      request.status === 200 ? done(data) : fail(Object.assign(new Error(data.error || '올리지 못했습니다.'), { lost: cutOff(request.status) }));
     };
     request.onerror = () => fail(Object.assign(new Error('올리다 연결이 끊겼습니다.'), { lost: true }));
     request.onabort = () => fail(halt());
@@ -159,7 +163,7 @@ function put(url, file, progress) {
           if (!error.lost || ++tries > 12) throw error;
           await new Promise(done => { rest = done; setTimeout(done, Math.min(1000 * tries, 8000)); });
           if (stopped) throw halt();
-          at = (await api('GET', `/api/parts/${id}`).catch(e => { if (e.status) throw e; return { at }; })).at;
+          at = (await api('GET', `/api/parts/${id}`).catch(e => { if (e.status && !cutOff(e.status)) throw e; return { at }; })).at;
         }
       }
       return await send(`${url}&part=${id}`, null, file.size);

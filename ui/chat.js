@@ -76,17 +76,18 @@ function foundRow(m, words) {
 }
 
 // ── 대화 열기 ──
-async function openRoom(id, stay) {
+/** limit: 묻는 것마다 언제 그만둘지 정해 주는 것 */
+async function openRoom(id, stay, limit) {
   const want = opening = state.rooms.find(r => r.id === id)?.id ?? state.rooms[0].id;
   coming = []; // 받는 동안 온 글과 바뀐 글. 끝에 끼워 넣음
-  let page = await api('GET', `/api/rooms/${want}/messages`);
+  let page = await api('GET', `/api/rooms/${want}/messages`, undefined, limit?.());
   if (opening !== want) return; // 그사이 다른 방을 눌렀음
   const r = state.rooms.find(r => r.id === want);
-  if ((r?.last?.n ?? 0) > (page.at(-1)?.n ?? 0)) page = await api('GET', `/api/rooms/${want}/messages`); // 받는 사이에 새 글이 왔음
+  if ((r?.last?.n ?? 0) > (page.at(-1)?.n ?? 0)) page = await api('GET', `/api/rooms/${want}/messages`, undefined, limit?.()); // 받는 사이에 새 글이 왔음
   let start = page.length < 50;
   // 안 읽은 첫 글이 보이도록 거기까지 거슬러 받음. 아주 많으면 500개에서 멈춤.
   while (r?.unread && !start && page[0].n > r.read + 1 && page.length < 500) {
-    const older = await api('GET', `/api/rooms/${want}/messages?before=${page[0].n}`);
+    const older = await api('GET', `/api/rooms/${want}/messages?before=${page[0].n}`, undefined, limit?.());
     start = older.length < 50;
     page = [...older, ...page];
   }
@@ -127,8 +128,8 @@ function land() {
   $('to-bottom').hidden = near;
 }
 /** 다시 이어졌을 때. 그사이 온 글을 끼워 넣고, 못 보낸 글과 보던 자리는 그대로 둠. */
-async function catchUp() {
-  const id = room, page = id ? await api('GET', `/api/rooms/${id}/messages`) : [];
+async function catchUp(within) {
+  const id = room, page = id ? await api('GET', `/api/rooms/${id}/messages`, undefined, within && AbortSignal.timeout(within)) : [];
   if (!id || id !== room) return;
   // 받는 동안 온 글은 받은 것보다 새것이므로 뒤에 둠.
   const had = items.filter(m => m.n), first = page[0]?.n ?? 0, last = page.at(-1)?.n ?? 0, old = had.filter(m => m.n < first);

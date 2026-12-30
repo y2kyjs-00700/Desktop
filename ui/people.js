@@ -3,7 +3,7 @@
 const people = () => [...state.people].sort((a, b) => (b.id === state.me.id) - (a.id === state.me.id) || b.online - a.online || a.name.localeCompare(b.name));
 const presence = p => p.online ? '지금 들어와 있음' : p.seen ? `마지막으로 본 때 ${when(p.seen)}` : '아직 들어오지 않음';
 
-async function drawPeople() {
+async function drawPeople(signal) {
   $('invite').hidden = !state.me.owner;
   $('members').replaceChildren(...people().map(p => {
     const me = p.id === state.me.id;
@@ -20,7 +20,7 @@ async function drawPeople() {
       el('button', { className: 'icon', title: `${p.name}, 더 보기`, onclick: event => menu(event.currentTarget, more) }, icon('more')));
   }), state.people.length < 2 && el('p', { className: 'none' }, state.me.owner ? '아직 혼자입니다. 위의 초대하기를 눌러 함께 쓸 사람을 불러 보세요.' : '') || '');
   if (!state.me.owner) return drawGuest();
-  const keep = await api('GET', '/api/keep');
+  const keep = await api('GET', '/api/keep', undefined, signal);
   if (tab !== 'people') return;
   const { cloud, road } = state, on = cloud === 'on', off = cloud === 'off';
   const outside = state.people.filter(p => p.online && p.id !== state.me.id), lost = state.people.filter(p => p.lost);
@@ -51,7 +51,7 @@ async function drawPeople() {
       el('p', {}, '아직 들어오지 않은 초대입니다. 한 번 들어온 사람은 그 뒤로 그냥 열면 되고, 기기를 바꾸면 이메일로 다시 들어옵니다.'),
       state.invites.length > 0 ? el('ul', { className: 'rows' }, state.invites.map(i => el('li', {}, icon('link'),
         el('span', { className: 'grow' }, el('strong', {}, i.member ? `${person(i.member)?.name ?? '나간 사람'} 님이 다시 들어올 주소` : i.email ?? '새 사람을 부르는 주소'), el('small', {}, i.old ? '클라우드 주소가 바뀌어 이 초대로는 들어올 수 없습니다' : `${when(i.until)}까지`)),
-        i.old && i.email && el('button', { className: 'main', onclick: safely(async () => { await sendMail(i.email); await refresh(); mailed(1); }) }, '다시 보내기'),
+        i.old && i.email && el('button', { className: 'main', onclick: safely(async () => { if (!await sendMail(i.email)) return; await refresh(); mailed(1); }) }, '다시 보내기'),
         el('button', { onclick: safely(async () => { await api('DELETE', `/api/invites/${i.id}`); await refresh(); notice('초대를 거뒀습니다. 이제 그 주소로는 들어올 수 없습니다.'); }) }, '거두기')))) : el('p', {}, '지금 기다리는 초대가 없습니다.')),
     thisPhone(),
     otherMoas(),
@@ -72,7 +72,7 @@ function keeping({ places, at, last, count, working, problem }) {
   const mine = places.find(p => p.id === at);
   return el('section', {}, el('h2', {}, '내 클라우드에 보관'),
     at ? el('p', { role: 'status' }, working ? '보관하는 중입니다.' : !last ? problem ? '아직 보관하지 못했습니다.' : '곧 보관합니다.' : problem ? `마지막으로 보관한 때는 ${when(last)}입니다.` : `${when(last)}에 모두 보관했습니다. 바뀌면 바로 다시 보관합니다.`)
-      : el('p', {}, '함께 쓰는 파일과 내 대화를 내 이메일 계정의 클라우드에도 한 벌 둡니다. 이 맥이 고장 나도 남고, 맥이 꺼져 있을 때도 아이폰의 그 클라우드에서 볼 수 있습니다.'),
+      : el('p', {}, '함께 쓰는 파일과 내 대화를, 대화에 붙인 사진과 파일까지 내 이메일 계정의 클라우드에도 한 벌 둡니다. 이 맥이 고장 나도 남고, 맥이 꺼져 있을 때도 아이폰의 그 클라우드에서 볼 수 있습니다.'),
     problem && el('p', { className: 'why' }, problem),
     at ? el('ul', { className: 'rows' }, el('li', {}, icon('cloud'), mine ? called(mine) : el('strong', { className: 'grow' }, '이 맥에서 끊긴 클라우드'), el('small', {}, `${count.toLocaleString()}개, 모아 보관 폴더`), el('button', { onclick: set('') }, '그만 보관하기')))
       : places.length ? el('ul', { className: 'rows' }, places.map(p => el('li', {}, icon('cloud'), called(p), el('button', { onclick: set(p.id) }, '여기에 보관하기'))))
@@ -116,11 +116,21 @@ function letter(to, title, text) {
   if (mac) native('mail', { url }); else location.href = url;
 }
 const site = url => new URL(url).origin;
-/** 이메일로 부름. 이미 있는 사람(p)이면 다시 들어올 주소를 보냄. */
+/** 이메일로 부름. 이미 있는 사람(p)이면 다시 들어올 주소를 보냄. 메일을 쓰지 않았으면 거짓. */
 async function sendMail(email, p) {
-  const { url } = await api('POST', `/api/invites?email=${q(email)}`);
+  const make = who => api('POST', `/api/invites?email=${q(email)}${who ? `&member=${who.id}` : ''}`);
+  let { url, taken } = await make(p);
+  if (taken) {
+    // 새 사람인 줄 알고 불렀는데 누가 이미 그 이메일을 쓰고 있음. 그냥 보내면 받은 사람이 그 사람으로 들어옴.
+    if (!await sheet({ title: `${taken.name} 님이 쓰고 있는 이메일입니다`, ok: `${taken.name} 님에게 보내기`, body: [
+      el('p', {}, `${email} 주소는 이미 들어와 있는 ${taken.name} 님의 것으로 적혀 있습니다. 메일을 보내면 받은 사람은 ${taken.name} 님으로 들어오고, ${taken.name} 님의 대화를 함께 보게 됩니다.`),
+      el('p', {}, `부르려는 사람이 ${taken.name} 님이 아니면 보내지 말고, 먼저 ${taken.name} 님에게 이메일을 바로 적어 달라고 하세요.`)] })) return false;
+    p = taken;
+    ({ url } = await make(p));
+  }
   letter(email, `${state.me.name} 님의 모아`, p ? `${p.name} 님, 아래 주소를 누르면 모아에 바로 들어옵니다. 대화와 이름은 그대로입니다.\n\n${url}\n\n이 주소는 이레 동안, 한 번만 쓸 수 있습니다. 그다음부터는 ${site(url)} 을 열면 됩니다.\n`
     : `${state.me.name} 님이 모아에서 함께 이야기하고 파일을 나누자고 합니다.\n\n아래 주소를 누르고 이름만 적으면 바로 들어올 수 있습니다. 맥에 모아가 깔려 있으면 열린 화면에서 '모아 앱으로 들어가기'를 누르세요.\n\n${url}\n\n이 주소는 이레 동안, 한 번만 쓸 수 있습니다. 그다음부터는 ${site(url)} 을 열면 됩니다.\n`);
+  return true;
 }
 const mailed = n => notice(n > 1 ? `메일 ${n}통을 써 두었습니다. 메일 창에서 보내기를 눌러 주세요.` : '메일을 써 두었습니다. 메일 창에서 보내기를 눌러 주세요.');
 async function invite(p) {
@@ -138,9 +148,10 @@ async function invite(p) {
       const wrong = all.find(one => !/^[^@]+@[^@]+\.[^@.]+$/.test(one));
       if (!all.length || wrong) throw new Error(wrong ? `이메일을 다시 확인해 주세요: ${wrong}` : '이메일을 적어 주세요.');
       if (!await ready()) throw new Error('클라우드에 이어지지 않아 초대를 만들지 못했습니다.');
-      for (const one of all) await sendMail(one);
+      let sent = 0;
+      for (const one of all) if (await sendMail(one)) sent++;
       await refresh();
-      mailed(all.length);
+      if (sent) mailed(sent);
     },
   });
   if (link) await handOver();
