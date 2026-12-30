@@ -165,3 +165,13 @@ test('쓰던 글과 댓글은 화면을 닫거나 새로 열어도 남음', { sk
   await page.until("document.querySelectorAll('.news-write').length === 1 && document.querySelector('.news-write input[aria-label=제목]').value === ''", '지우고 새로');
   assert.equal(await page.run("return localStorage['news:new'] ?? ''"), '');
 });
+
+test('두 글을 잇달아 누르면 늦게 온 앞의 글이 뒤의 글을 덮지 않음', { skip }, async () => {
+  const slow = await write(ann, '느린 글'), fast = await write(ann, '빠른 글'), page = await chrome.page(here, bob.cookie);
+  await page.run(`show('board'); const real = api; api = async (...given) => { const got = await real(...given); if (given[1] === '/api/board/${slow}') await new Promise(done => setTimeout(done, 700)); return got; };
+    const first = openNews(${slow}); await openNews(${fast}); await first;`);
+  assert.equal(await page.run("return document.querySelector('#news-body h2').textContent"), '빠른 글');
+  // 새로 받는 일이 방금 누른 글을 되돌리지도 않음
+  await page.run(`newsAt = ${slow}; const again = newsAgain(); await new Promise(done => setTimeout(done, 200)); await openNews(${fast}); await again;`);
+  assert.equal(await page.run("return document.querySelector('#news-body h2').textContent"), '빠른 글');
+});

@@ -58,8 +58,11 @@ function newsRow(p, on) {
 }
 
 // ── 글 하나 ──
+let newsTurn = 0;
 async function openNews(n, stay) {
+  const mine = stay ? newsTurn : ++newsTurn; // stay는 보던 글을 새로 받는 것이라, 그사이 누른 글에 자리를 내줌
   const post = await api('GET', `/api/board/${n}`);
+  if (mine !== newsTurn) return;
   const moved = newsAt !== n;
   [newsAt, newsOne] = [n, post];
   if (!stay) document.body.classList.remove('listing');
@@ -73,6 +76,7 @@ async function openNews(n, stay) {
   if (moved) $('news-body').scrollTop = 0;
 }
 function closeNews() {
+  newsTurn++;
   newsAt = newsOne = undefined;
   if (innerWidth < 761) document.body.classList.add('listing');
   drawPost();
@@ -214,7 +218,8 @@ let newsTimer;
 const newsBad = safely(error => { throw error; });
 async function newsAgain() {
   await loadNews();
-  if (newsAt) try { await openNews(newsAt, true); } catch (error) { if (error.status !== 404) throw error; closeNews(); }
+  const n = newsAt;
+  if (n) try { await openNews(n, true); } catch (error) { if (error.status !== 404) throw error; if (newsAt === n) closeNews(); }
 }
 /** 누가 글을 쓰거나 고침. 잇달아 오면 한 번에 받음. */
 function newsChanged() {
