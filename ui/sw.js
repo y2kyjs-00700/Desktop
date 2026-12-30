@@ -1,7 +1,7 @@
 'use strict';
 // 주인의 맥에 닿지 않을 때도 모아 화면이 열리게 하고, 모아를 닫아 둔 아이폰에 알림을 띄움. 대화와 파일은 여기에 두지 않음.
 {
-  const shelf = 'moa', shell = ['/', '/style.css', '/voice.css', '/mark.svg', '/pattern.svg', '/core.js', '/chat.js', '/files.js', '/roomfiles.js', '/papers.js', '/links.js', '/qr.js', '/people.js', '/way.js', '/voice.js', '/sound.js', '/record.js', '/moas.js', '/phone.js', '/main.js'];
+  const shelf = 'moa', shell = ['/', '/style.css', '/voice.css', '/board.css', '/mark.svg', '/pattern.svg', '/core.js', '/chat.js', '/files.js', '/roomfiles.js', '/papers.js', '/links.js', '/qr.js', '/people.js', '/way.js', '/voice.js', '/sound.js', '/record.js', '/moas.js', '/phone.js', '/board.js', '/main.js'];
   /** 홈 화면의 앱이 담긴 뒤 모아의 주소가 바뀌었으면 새 주소와 이 아이폰의 표(way.js가 적음). */
   const home = async () => await (await (await caches.open('moa-at')).match('/at'))?.json() ?? {};
   addEventListener('install', event => event.waitUntil(caches.open(shelf).then(kept => kept.addAll(shell)).then(() => skipWaiting())));

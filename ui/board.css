@@ -1,0 +1,60 @@
+/* 소식 */
+#news { background: var(--paper); position: relative; }
+#news-top { border-bottom: 1px solid var(--line); }
+#news-list { padding: 0 8px 12px; }
+#news-list h3 { padding: 12px 10px 5px; }
+.news-mark { width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; flex: none; background: var(--tint); color: var(--accent); }
+.news-mark.pin { background: color-mix(in srgb, var(--gold) 34%, var(--side)); color: color-mix(in srgb, var(--gold) 45%, var(--ink)); }
+.news-thumb { width: 46px; height: 46px; border-radius: 9px; object-fit: cover; flex: none; background: var(--hover); }
+.news-count { display: inline-flex; align-items: center; gap: 3px; flex: none; font-variant-numeric: tabular-nums; }
+.news-row .line > i { color: var(--soft); }
+.news-more { width: 100%; margin-top: 8px; background: none; color: var(--accent); }
+#news-body { flex: 1; min-height: 0; overflow-y: auto; -webkit-user-select: text; user-select: text; }
+#news-body .nothing button { margin-top: 10px; }
+#news-body .nothing button i { width: auto; height: auto; margin: 0; background: none; color: inherit; }
+#news-body .nothing button svg { width: 21px; height: 21px; stroke-width: 1.65; }
+#news-body article { max-width: 760px; margin: 0 auto; padding: 24px clamp(16px, 4%, 40px) 30px; }
+#news-body article h2 { font-size: 23px; line-height: 1.35; font-weight: 750; letter-spacing: -.02em; }
+.news-tag { display: inline-flex; align-items: center; gap: 4px; margin-bottom: 6px; padding: 2px 10px 2px 7px; border-radius: 20px; font-size: 12.5px; font-weight: 650; background: color-mix(in srgb, var(--gold) 34%, var(--paper)); color: color-mix(in srgb, var(--gold) 30%, var(--ink)); }
+.news-tag svg { width: 15px; height: 15px; }
+.news-by { display: flex; align-items: center; gap: 8px; margin: 11px 0 18px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+#news-body .words { font-size: 15.5px; line-height: 1.7; }
+#news-body article > .words { margin-bottom: 18px; }
+.news-shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; margin-bottom: 18px; }
+.news-shots button { position: relative; padding: 0; aspect-ratio: 1; border-radius: 11px; overflow: hidden; background: var(--hover); }
+.news-shots :is(img, video) { width: 100%; height: 100%; object-fit: cover; display: block; }
+.news-shots.one { display: block; }
+.news-shots.one button { aspect-ratio: auto; max-width: 100%; }
+.news-shots.one :is(img, video) { width: auto; max-width: 100%; height: auto; max-height: 520px; min-height: 80px; }
+.news-play { position: absolute; inset: 0; margin: auto; width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; background: rgb(8 22 38 / .62); color: #fff; }
+.news-files .kind { --big: 34px; }
+#news-body .news-files { margin-bottom: 18px; }
+#news-body .news-files li { padding: 8px 10px; border: 1px solid var(--line); border-radius: 11px; margin-bottom: 6px; }
+#news-body article > h3 { padding-top: 16px; margin-bottom: 8px; border-top: 1px solid var(--line); font-size: 13.5px; }
+.news-comment { display: flex; align-items: flex-start; gap: 10px; padding: 8px 0; }
+.news-comment .line { gap: 7px; }
+.news-comment b { font-weight: 640; }
+#news-body .news-comment .words { font-size: 15px; line-height: 1.55; }
+.news-comment > .icon { width: 30px; height: 30px; }
+#news-say { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 3px; margin: 0 14px 14px; padding: 6px; background: var(--paper); border-radius: 17px; box-shadow: var(--shade), 0 0 0 1px var(--line); }
+#news-say:focus-within { box-shadow: 0 0 0 1.5px var(--accent); }
+#news-say textarea { border: 0; background: none; resize: none; padding: 8px 10px; outline: 0; font-size: 15px; line-height: 22px; max-height: 168px; display: block; }
+#news-say .send { width: 38px; height: 38px; padding: 0; border-radius: 12px; background: var(--accent); color: var(--accent-ink); }
+#news-say .send:disabled { background: none; color: var(--soft); }
+/* 글쓰기 */
+.news-write.sheet { width: min(640px, calc(100vw - 24px)); }
+.news-write textarea, .sheet textarea { resize: vertical; line-height: 1.6; }
+.news-write form { position: relative; }
+.news-write .rows { max-height: 190px; }
+.news-write .rows:empty { display: none; }
+.news-write .rows progress { margin-top: 6px; }
+.news-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.news-tools label { display: flex; align-items: center; gap: 8px; }
+.sheet p.news-kept { font-size: 13.5px; }
+@media (max-width: 760px) {
+  body:not(.listing) #rail[data-at=board] { display: none; }
+  #news-top { padding-inline-start: 6px; }
+  #news-say { margin: 0 8px max(8px, env(safe-area-inset-bottom)); }
+  #news-body article { padding-top: 16px; }
+  .news-shots { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); }
+}

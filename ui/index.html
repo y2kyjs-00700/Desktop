@@ -12,6 +12,7 @@
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#121c26">
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/voice.css">
+<link rel="stylesheet" href="/board.css">
 </head>
 <body>
 <main id="door" hidden>
@@ -35,6 +36,7 @@
 <div id="app" hidden>
   <nav id="rail" aria-label="화면 바꾸기">
     <button data-tab="chat"><i data-icon="chat"></i><span>대화</span><b id="rail-unread" hidden></b></button>
+    <button data-tab="board" id="rail-news" hidden><i data-icon="news"></i><span>소식</span><b id="rail-fresh" hidden></b></button>
     <button data-tab="files"><i data-icon="folder"></i><span>파일</span></button>
     <button data-tab="people"><i data-icon="people"></i><span>사람</span><b id="rail-knock" hidden></b></button>
     <div id="moas" role="group" aria-label="모아 바꾸기" hidden></div>
@@ -77,6 +79,18 @@
       </form>
     </div>
     <aside id="info" class="panel" hidden></aside>
+  </section>
+
+  <section id="board" class="view" hidden>
+    <aside class="side">
+      <header class="top"><h1>소식</h1><button id="news-new" class="icon" title="글쓰기"><i data-icon="compose"></i></button></header>
+      <div id="news-list" class="scroll"></div>
+    </aside>
+    <div id="news">
+      <header class="top" id="news-top"><button class="icon back" id="news-back" title="소식 목록"><i data-icon="left"></i></button><strong>소식</strong><button class="icon" id="news-more" title="이 글 더 보기" hidden><i data-icon="more"></i></button></header>
+      <div id="news-body" tabindex="0" aria-label="소식 내용"></div>
+      <form id="news-say" hidden><textarea id="news-word" rows="1" maxlength="2000" aria-label="댓글" placeholder="댓글 쓰기"></textarea><button class="send" id="news-send" title="댓글 달기" disabled><i data-icon="send"></i></button></form>
+    </div>
   </section>
 
   <section id="files" class="view" hidden>
@@ -128,6 +142,7 @@
 <script src="/record.js"></script>
 <script src="/moas.js"></script>
 <script src="/phone.js"></script>
+<script src="/board.js"></script>
 <script src="/main.js"></script>
 </body>
 </html>

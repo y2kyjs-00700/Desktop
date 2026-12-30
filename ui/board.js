@@ -1,0 +1,231 @@
+'use strict';
+// 소식: 대화에 밀려나지 않는 글과 공지, 댓글
+let newsAt, newsOne, newsList, newsDue = 0; // 연 글의 번호, 그 글, 목록, 마지막으로 물은 차례
+const newsRows = keeper(), newsParts = keeper();
+const newsFile = f => `/api/board/files/${f.id}?x=1`;
+const canBoard = () => !!state?.board;
+
+// ── 쓰던 글. 올리다 실패하거나 화면을 닫아도 남도록 이 기기에 적어 둠 ──
+const newsSlot = n => `news:${n ?? 'new'}`;
+const newsKept = slot => { try { return JSON.parse(localStorage[slot] ?? 'null'); } catch { return null; } };
+const dropNews = () => { for (const slot of Object.keys(localStorage).filter(k => /^(news|say):/.test(k))) localStorage.removeItem(slot); };
+
+// ── 목록 ──
+/** 이미 펼쳐 본 데까지 새로 받음. */
+async function loadNews() {
+  if (!canBoard()) return;
+  const mine = ++newsDue, oldest = newsList?.posts.at(-1)?.n;
+  const got = await api('GET', '/api/board');
+  while (got.more && oldest && got.posts.at(-1).n > oldest) {
+    const next = await api('GET', `/api/board?before=${got.posts.at(-1).n}`);
+    got.posts.push(...next.posts);
+    got.more = next.more;
+  }
+  if (mine !== newsDue) return;
+  newsList = got;
+  drawNews();
+}
+async function olderNews() {
+  const mine = newsDue, next = await api('GET', `/api/board?before=${newsList.posts.at(-1).n}`);
+  if (mine !== newsDue) return;
+  newsList.posts.push(...next.posts);
+  newsList.more = next.more;
+  drawNews();
+}
+function drawNews() {
+  if (!newsList) return;
+  const { pinned, posts, more } = newsList, listing = document.body.classList.contains('listing');
+  const row = p => newsRows.keep(p.n, JSON.stringify([p, p.n === newsAt && !listing, brief(p.at)]), () => newsRow(p, p.n === newsAt && !listing));
+  const kept = newsKept(newsSlot());
+  sync($('news-list'), [
+    ...(kept ? [newsRows.keep('kept', kept.title, () => el('button', { className: 'room', onclick: safely(() => writeNews()) }, el('span', { className: 'news-mark' }, icon('edit')),
+      el('span', { className: 'about' }, el('span', { className: 'line' }, el('strong', {}, kept.title || '제목 없음')), el('span', { className: 'line' }, el('span', { className: 'said' }, el('span', { className: 'draft' }, '쓰던 글'), '이어서 쓰기')))))] : []),
+    ...(pinned.length ? [newsRows.keep('pins', '', () => el('h3', {}, '공지')), ...pinned.map(row)] : []),
+    ...(pinned.length && posts.length ? [newsRows.keep('rest', '', () => el('h3', {}, '소식'))] : []),
+    ...posts.map(row),
+    ...(more ? [newsRows.keep('more', posts.at(-1).n, () => el('button', { className: 'news-more', onclick: safely(olderNews) }, '지난 소식 더 보기'))] : []),
+    ...(!pinned.length && !posts.length && !kept ? [newsRows.keep('none', '', () => el('p', { className: 'none' }, '아직 소식이 없습니다. 위의 단추로 첫 글을 써 보세요.'))] : []),
+  ]);
+}
+function newsRow(p, on) {
+  return el('button', { className: 'room news-row', ariaCurrent: on ? 'true' : null, onclick: safely(() => openNews(p.n)) },
+    p.pinned ? el('span', { className: 'news-mark pin' }, icon('pin')) : face(person(p.from) ?? { id: p.from, name: p.name }),
+    el('span', { className: 'about' },
+      el('span', { className: 'line' }, el('strong', {}, p.title), el('time', {}, brief(p.at))),
+      el('span', { className: 'line' }, el('span', { className: 'said' }, `${p.name}${p.text ? `: ${p.text}` : ''}`),
+        p.files > 0 && !p.picture && icon('clip'), p.comments > 0 && el('small', { className: 'news-count', ariaLabel: `댓글 ${p.comments}개` }, icon('chat'), p.comments))),
+    p.picture && el('img', { className: 'news-thumb', src: `/api/board/files/${p.picture}?show=true`, alt: '', loading: 'lazy' }));
+}
+
+// ── 글 하나 ──
+async function openNews(n, stay) {
+  const post = await api('GET', `/api/board/${n}`);
+  const moved = newsAt !== n;
+  [newsAt, newsOne] = [n, post];
+  if (!stay) document.body.classList.remove('listing');
+  if (moved) {
+    newsParts.had.clear();
+    $('news-word').value = localStorage[`say:${n}`] ?? '';
+  }
+  drawPost();
+  if (moved) growSay(); // 칸이 보인 다음이라야 높이를 잴 수 있음
+  drawNews();
+  if (moved) $('news-body').scrollTop = 0;
+}
+function closeNews() {
+  newsAt = newsOne = undefined;
+  if (innerWidth < 761) document.body.classList.add('listing');
+  drawPost();
+  drawNews();
+}
+function drawPost() {
+  const p = newsOne;
+  $('news-say').hidden = $('news-more').hidden = !p;
+  if (!p) return $('news-body').replaceChildren(el('div', { className: 'nothing' }, icon('news'), el('strong', {}, '소식'), el('p', {}, '공지와 모임, 오래 두고 볼 글을 여기에 씁니다.'), el('button', { className: 'main', onclick: safely(() => writeNews()) }, icon('edit'), '글쓰기')));
+  const part = (key, mark, make) => newsParts.keep(key, JSON.stringify(mark), make);
+  const shots = p.files.filter(f => ['image', 'video'].includes(kindOf(f.name).id) && shows(f.name)), rest = p.files.filter(f => !shots.includes(f));
+  let box = $('news-body').querySelector('article');
+  if (!box) $('news-body').replaceChildren(box = el('article'));
+  sync(box, [
+    part('head', [p.title, p.name, p.pinned, p.edited, when(p.at)], () => el('header', {}, p.pinned && el('span', { className: 'news-tag' }, icon('pin'), '공지'), el('h2', {}, p.title),
+      el('div', { className: 'news-by' }, face(person(p.from) ?? { id: p.from, name: p.name }, 'small'), el('strong', {}, p.name), el('small', {}, when(p.at) + (p.edited ? ', 고침' : ''))))),
+    ...(p.text ? [part('text', p.text, () => el('p', { className: 'words' }, linked(p.text)))] : []),
+    ...(shots.length ? [part('shots', shots, () => el('div', { className: `news-shots${shots.length === 1 ? ' one' : ''}` }, shots.map((f, i) => el('button', { ariaLabel: `${f.name} 크게 보기`, onclick: () => look(shots.map(newsLook), i) },
+      kindOf(f.name).id === 'image' ? el('img', { src: `/api/board/files/${f.id}?show=true`, alt: f.name, loading: 'lazy' }) : [el('video', { src: `/api/board/files/${f.id}?show=true#t=0.1`, preload: 'metadata', muted: true, playsInline: true }), el('span', { className: 'news-play' }, icon('play'))]))))] : []),
+    ...(rest.length ? [part('files', rest, () => el('ul', { className: 'rows news-files' }, rest.map((f, i) => el('li', {}, sheetIcon(f.name), el('button', { className: 'open grow', onclick: () => look(rest.map(newsLook), i) }, el('strong', {}, f.name), el('small', {}, size(f.size))),
+      el('button', { className: 'icon', title: `${f.name} 받기`, onclick: () => get(newsFile(f)) }, icon('download'))))))] : []),
+    part('said', p.comments.length, () => el('h3', {}, p.comments.length ? `댓글 ${p.comments.length}` : '아직 댓글이 없습니다')),
+    ...p.comments.map(c => part(`c${c.n}`, [c, when(c.at)], () => commentRow(p, c))),
+  ]);
+}
+const newsLook = f => ({ name: f.name, url: newsFile(f), note: size(f.size), actions: [['download', '받기', () => get(newsFile(f))]] });
+function commentRow(p, c) {
+  const my = c.from === state.me.id, more = [
+    ['copy', '복사', () => navigator.clipboard.writeText(c.text)],
+    my && ['edit', '고치기', () => { const box = el('textarea', { rows: 4, maxLength: 2000, value: c.text }); return sheet({ title: '댓글 고치기', ok: '고치기', body: box, work: () => api('PATCH', `/api/board/${p.n}/comments/${c.n}`, { text: box.value }) }); }],
+    (my || state.me.owner) && ['trash', '지우기', () => sheet({ title: '댓글을 지울까요?', ok: '지우기', danger: true, body: el('p', {}, c.text.slice(0, 120)), work: () => api('DELETE', `/api/board/${p.n}/comments/${c.n}`) }), true],
+  ].filter(Boolean);
+  return el('div', { className: 'news-comment', oncontextmenu: event => { event.preventDefault(); menu(event, more); } }, face(person(c.from) ?? { id: c.from, name: c.name }, 'small'),
+    el('div', { className: 'grow' }, el('div', { className: 'line' }, el('b', {}, c.name), el('small', {}, when(c.at) + (c.edited ? ', 고침' : ''))), el('p', { className: 'words' }, linked(c.text))),
+    el('button', { className: 'icon', title: '댓글 더 보기', onclick: event => menu(event.currentTarget, more) }, icon('more')));
+}
+function newsMenu(at) {
+  const p = newsOne, my = p.from === state.me.id;
+  menu(at, [
+    state.board.lead && ['pin', p.pinned ? '공지에서 내리기' : '공지로 맨 위에 두기', () => api('PUT', `/api/board/${p.n}/pin`, { yes: !p.pinned })],
+    my && ['edit', '고치기', () => writeNews(p)],
+    p.text && ['copy', '글 복사', () => navigator.clipboard.writeText(`${p.title}\n\n${p.text}`)],
+    (my || state.me.owner) && ['trash', '지우기', () => sheet({ title: '이 글을 지울까요?', ok: '지우기', danger: true, body: el('p', {}, `${p.title}. 댓글과 붙인 파일도 함께 지워지고 되돌릴 수 없습니다.`), work: () => api('DELETE', `/api/board/${p.n}`) }), true],
+  ].filter(Boolean));
+}
+
+// ── 댓글 쓰기 ──
+function growSay() {
+  const box = $('news-word');
+  box.style.height = 'auto';
+  box.style.height = `${Math.min(box.scrollHeight, 168)}px`;
+  $('news-send').disabled = !box.value.trim();
+}
+$('news-word').addEventListener('input', () => { growSay(); if ($('news-word').value) localStorage[`say:${newsAt}`] = $('news-word').value; else localStorage.removeItem(`say:${newsAt}`); });
+$('news-word').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); $('news-say').requestSubmit(); } });
+$('news-say').onsubmit = event => {
+  event.preventDefault();
+  const n = newsAt, text = $('news-word').value.trim();
+  if (!text || $('news-send').disabled) return;
+  $('news-send').disabled = true;
+  safely(async () => {
+    try { await api('POST', `/api/board/${n}/comments`, { text }); } finally { growSay(); }
+    if (localStorage[`say:${n}`]?.trim() === text) localStorage.removeItem(`say:${n}`);
+    if (newsAt !== n) return;
+    if ($('news-word').value.trim() === text) $('news-word').value = '';
+    growSay();
+    await openNews(n, true);
+    $('news-body').scrollTop = $('news-body').scrollHeight;
+  })();
+};
+
+// ── 글쓰기 ──
+/** post를 주면 그 글을 고침. 파일은 붙이는 대로 올려 두고, 글은 적는 대로 이 기기에 남김. */
+async function writeNews(post) {
+  const slot = newsSlot(post?.n), kept = newsKept(slot);
+  const draft = kept ?? { title: post?.title ?? '', text: post?.text ?? '', files: post?.files ?? [], pinned: false, key: newPass() };
+  const title = el('input', { value: draft.title, maxLength: 100, autocomplete: 'off', placeholder: '제목', ariaLabel: '제목' }), text = el('textarea', { value: draft.text, maxLength: 10000, rows: 9, placeholder: '내용', ariaLabel: '내용' });
+  const pin = el('input', { type: 'checkbox', checked: draft.pinned }), chips = el('ul', { className: 'rows news-files' }), input = el('input', { type: 'file', multiple: true, hidden: true });
+  let items = draft.files.map(f => ({ ...f, state: 'done' })), over = false, box;
+  const keep = () => {
+    if (over) return;
+    Object.assign(draft, { title: title.value, text: text.value, pinned: pin.checked, files: items.filter(f => f.id).map(({ id, name, size }) => ({ id, name, size })) });
+    const same = post && draft.title === post.title && draft.text === post.text && JSON.stringify(draft.files.map(f => f.id)) === JSON.stringify(post.files.map(f => f.id));
+    if (same || !post && !draft.title.trim() && !draft.text.trim() && !draft.files.length) localStorage.removeItem(slot); else localStorage[slot] = JSON.stringify(draft);
+  };
+  const drawChips = () => chips.replaceChildren(...items.map(f => el('li', {}, sheetIcon(f.name), el('span', { className: 'grow' }, el('strong', {}, f.name), f.state === 'go' ? el('progress', { max: 1, value: f.part }) : el('small', { className: f.state === 'bad' ? 'why' : '' }, f.state === 'bad' ? f.why : size(f.size))),
+    f.state === 'bad' && f.file && el('button', { type: 'button', onclick: () => send(f) }, '다시'),
+    el('button', { type: 'button', className: 'icon', title: `${f.name} 빼기`, onclick: () => { f.stop?.(); items = items.filter(one => one !== f); drawChips(); keep(); } }, icon('close')))));
+  const send = f => {
+    Object.assign(f, { state: 'go', part: 0, id: undefined });
+    const { done, stop } = put(`/api/board/files?name=${q(f.name)}`, f.file, part => { f.part = part; const bar = chips.children[items.indexOf(f)]?.querySelector('progress'); if (bar) bar.value = part; });
+    f.stop = stop;
+    f.done = done.then(({ id }) => { Object.assign(f, { id, state: 'done' }); }, error => { Object.assign(f, { state: 'bad', why: error.message }); }).then(() => { f.stop = undefined; drawChips(); keep(); });
+    drawChips();
+  };
+  const attach = files => {
+    if (items.length + files.length > 50) return notice('파일은 50개까지 붙일 수 있습니다.', null, null, true);
+    for (const file of files) { const f = { name: file.name, size: file.size, file }; items.push(f); send(f); }
+  };
+  input.onchange = () => { attach([...input.files]); input.value = ''; };
+  title.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); if (!event.isComposing && event.keyCode !== 229) text.focus(); } });
+  text.addEventListener('paste', event => { const files = [...event.clipboardData.files]; if (files.length) { event.preventDefault(); attach(files); } });
+  for (const one of [title, text, pin]) one.addEventListener('input', keep);
+  drawChips();
+  const restart = kept && el('p', { className: 'news-kept' }, '쓰던 글을 이어서 씁니다. ', el('button', { type: 'button', className: 'text', onclick: () => { over = true; for (const f of items) f.stop?.(); localStorage.removeItem(slot); box.close(); safely(writeNews)(post); } }, post ? '올린 글로 되돌리기' : '지우고 새로 쓰기'));
+  const done = await sheet({
+    title: post ? '글 고치기' : '글쓰기', ok: post ? '고치기' : '올리기', wide: true,
+    body: [restart, title, text, chips, el('div', { className: 'news-tools' }, el('button', { type: 'button', onclick: () => input.click() }, icon('clip'), '사진과 파일'), input,
+      !post && state.board.lead && el('label', {}, pin, '공지로 맨 위에 두기'))],
+    open: node => { box = node; node.classList.add('news-write'); droppable(node.querySelector('form'), files => attach(files.map(f => f.file))); (title.value ? text : title).focus(); },
+    work: async () => {
+      if (!title.value.trim()) { title.focus(); throw new Error('제목을 적어 주세요.'); }
+      for (let going; (going = items.filter(f => f.state === 'go')).length;) await Promise.all(going.map(f => f.done));
+      if (items.some(f => f.state === 'bad')) throw new Error('올리지 못한 파일이 있습니다. 다시 올리거나 빼 주세요.');
+      keep();
+      const body = { title: title.value, text: text.value, files: items.map(f => f.id), pinned: pin.checked, key: draft.key };
+      try { var { n } = await api(post ? 'PATCH' : 'POST', post ? `/api/board/${post.n}` : '/api/board', body); } catch (error) {
+        // 하루가 지났거나 모아를 다시 켜서 올려 둔 파일이 치워졌으면, 가지고 있는 것은 다시 올리고 없는 것은 골라 달라고 함
+        if (error.status === 409) { const old = new Set(post?.files.map(f => f.id)); for (const f of items.filter(f => !old.has(f.id))) if (f.file) send(f); else Object.assign(f, { state: 'bad', id: undefined, why: '빼고 다시 붙여 주세요' }); drawChips(); }
+        throw error;
+      }
+      over = true;
+      localStorage.removeItem(slot);
+      return n;
+    },
+  });
+  if (!done) { for (const f of items) f.stop?.(); keep(); drawNews(); return; }
+  await openNews(done);
+  await loadNews();
+}
+
+// ── 다른 화면과 잇기 ──
+/** 예전 모아에 들어가 있으면 소식이 없으므로 단추를 숨김. */
+function lookNews() {
+  $('rail-news').hidden = !canBoard();
+  if (!canBoard() && tab === 'board') show('chat');
+}
+let newsTimer;
+const newsBad = safely(error => { throw error; });
+async function newsAgain() {
+  await loadNews();
+  if (newsAt) try { await openNews(newsAt, true); } catch (error) { if (error.status !== 404) throw error; closeNews(); }
+}
+/** 누가 글을 쓰거나 고침. 잇달아 오면 한 번에 받음. */
+function newsChanged() {
+  clearTimeout(newsTimer);
+  if (tab === 'board') newsTimer = setTimeout(() => newsAgain().catch(error => { if (error.status) newsBad(error); }), 80); // 끊긴 것이면 이어질 때 새로 받음
+}
+function enterNews() {
+  if (!newsAt && innerWidth < 761) document.body.classList.add('listing');
+  if (!newsAt) drawPost();
+  safely(newsAgain)();
+}
+$('news-back').onclick = () => { document.body.classList.add('listing'); drawNews(); };
+$('news-new').onclick = safely(() => writeNews());
+$('news-more').onclick = event => newsMenu(event.currentTarget);

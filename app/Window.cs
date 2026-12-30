@@ -281,8 +281,8 @@ sealed class Window(string[] args) : NSApplicationDelegate
         bar.AddItem(Sub("모아", Do("모아에 관하여", "orderFrontStandardAboutPanel:"), line(), Do("모아 가리기", "hide:", "h"), line(), Do("모아 끝내기", "terminate:", "q")));
         bar.AddItem(Sub("편집", Do("실행 취소", "undo:", "z"), Do("다시 실행", "redo:", "Z"), line(),
             Do("오려두기", "cut:", "x"), Do("복사", "copy:", "c"), Do("붙여넣기", "paste:", "v"), Do("모두 선택", "selectAll:", "a")));
-        bar.AddItem(Sub("보기", Go("대화", "1", "show('chat')"), Go("파일", "2", "show('files')"), Go("사람", "3", "show('people')"), line(),
-            Go("초대받은 모아에 들어가기", "", "enterMoa()"), Go("새 대화", "n", "show('chat'), $('new-chat').click()"), Go("찾기", "f", "find()"), line(), full));
+        bar.AddItem(Sub("보기", Go("대화", "1", "show('chat')"), Go("소식", "2", "canBoard() && show('board')"), Go("파일", "3", "show('files')"), Go("사람", "4", "show('people')"), line(),
+            Go("초대받은 모아에 들어가기", "", "enterMoa()"), Go("새로 쓰기", "n", "$(tab === 'board' ? 'news-new' : (show('chat'), 'new-chat')).click()"), Go("찾기", "f", "find()"), line(), full));
         bar.AddItem(Sub("윈도우", Do("최소화", "performMiniaturize:", "m"), Do("닫기", "performClose:", "w")));
         return bar;
     }

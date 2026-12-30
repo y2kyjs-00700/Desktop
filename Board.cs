@@ -1,0 +1,243 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace Moa;
+
+record Comment(long N, string From, string Name, DateTimeOffset At, string Text, bool Edited = false);
+/// <param name="Key">올리는 화면이 붙인 표. 대답이 끊겨 같은 글을 다시 올려도 하나만 남게 함.</param>
+record News(long N, string From, string Name, DateTimeOffset At, string Title, string Text, Media[]? Files = null, Comment[]? Comments = null,
+    bool Pinned = false, bool Edited = false, bool Deleted = false, string? Key = null);
+
+/// <summary>
+/// 소식. 대화에 밀려나지 않는 글과 공지이고, 들어온 사람은 모두 봄.
+/// 글마다 파일 하나(board/번호.json)에 적으므로, 하나가 깨져도 나머지는 남음. 붙인 파일은 board/files에 둠.
+/// </summary>
+sealed class Board
+{
+    const int Most = 10_000, MostFiles = 50, MostComments = 2000, Few = 30;
+
+    readonly Lock gate = new();
+    readonly string folder, files;
+    readonly Store store;
+    readonly SortedDictionary<long, News> all = [];
+    /// <summary>올렸지만 아직 글에 붙지 않은 파일.</summary>
+    readonly Dictionary<string, (string Who, Media File, DateTimeOffset At)> loose = [];
+    long last;
+
+    public Board(string data, Store store)
+    {
+        (folder, files, this.store) = (Path.Combine(data, "board"), Path.Combine(data, "board", "files"), store);
+        Directory.CreateDirectory(files);
+        var whole = true;
+        foreach (var file in Directory.EnumerateFiles(folder, "*.json"))
+        {
+            if (!long.TryParse(Path.GetFileNameWithoutExtension(file), out var n)) continue;
+            last = Math.Max(last, n); // 읽지 못한 글의 번호도 다시 쓰지 않음
+            try { all[n] = JsonSerializer.Deserialize<News>(File.ReadAllText(file), Disk.Json) ?? throw new JsonException("빈 글"); }
+            catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
+            {
+                whole = false;
+                Console.Error.WriteLine($"읽지 못한 소식: {Path.GetFileName(file)}, {e.Message}");
+            }
+        }
+        if (!whole) return; // 못 읽은 글의 파일일 수 있어 치우지 않음
+        var used = all.Values.SelectMany(p => p.Files ?? []).Select(f => f.Id).ToHashSet();
+        foreach (var file in Directory.EnumerateFiles(files).Where(f => !used.Contains(Path.GetFileName(f))).ToList()) Drop(Path.GetFileName(file)); // 올리다 만 것
+    }
+
+    // ── 보기 ──
+
+    /// <summary>공지는 모두, 나머지는 새것부터 조금씩.</summary>
+    public object List(long before)
+    {
+        lock (gate)
+        {
+            var names = Names();
+            var rest = all.Values.Reverse().Where(p => !p.Deleted && !p.Pinned && p.N < before).Take(Few + 1).ToList();
+            return new
+            {
+                pinned = all.Values.Reverse().Where(p => !p.Deleted && p.Pinned).Select(p => Row(p, names)).ToList(),
+                posts = rest.Take(Few).Select(p => Row(p, names)).ToList(),
+                more = rest.Count > Few,
+            };
+        }
+    }
+
+    public object One(long n)
+    {
+        lock (gate) return Full(Find(n), Names());
+    }
+
+    Dictionary<string, string> Names() => store.Members().ToDictionary(m => m.Id, m => m.Name);
+
+    static object Row(News p, Dictionary<string, string> names) => new
+    {
+        p.N, p.From, name = names.GetValueOrDefault(p.From, p.Name), p.At, p.Title, text = p.Text.Length > 160 ? p.Text[..(char.IsHighSurrogate(p.Text[159]) ? 159 : 160)] : p.Text,
+        p.Pinned, files = p.Files?.Length ?? 0, picture = p.Files?.FirstOrDefault(f => Pictures.Contains(Path.GetExtension(f.Name).ToLowerInvariant()) && f.Size < 40_000_000)?.Id, comments = p.Comments?.Length ?? 0,
+    };
+    static readonly string[] Pictures = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic"];
+
+    static object Full(News p, Dictionary<string, string> names) => new
+    {
+        p.N, p.From, name = names.GetValueOrDefault(p.From, p.Name), p.At, p.Title, p.Text, p.Pinned, p.Edited, files = p.Files ?? [],
+        comments = (p.Comments ?? []).Select(c => new { c.N, c.From, name = names.GetValueOrDefault(c.From, c.Name), c.At, c.Text, c.Edited }),
+    };
+
+    News Find(long n) => all.TryGetValue(n, out var post) && !post.Deleted ? post : throw new Refused(404, "지웠거나 없는 소식입니다.");
+
+    // ── 쓰기 ──
+
+    static string Said(string? text, int most, string what)
+    {
+        var clean = (text ?? "").Normalize().Trim();
+        return clean.Length <= most ? clean : throw new Refused(400, $"{what} {most:N0}자까지 적을 수 있습니다.");
+    }
+
+    static string Titled(string? title)
+    {
+        var clean = Said(title, 100, "제목은");
+        return clean.Length > 0 && !clean.Any(char.IsControl) ? clean : throw new Refused(400, "제목을 적어 주세요.");
+    }
+
+    /// <summary>디스크에 적힌 다음에만 바뀐 것으로 침.</summary>
+    News Save(News post)
+    {
+        Disk.Replace(Path.Combine(folder, $"{post.N}.json"), post);
+        return all[post.N] = post;
+    }
+
+    public long Add(Member me, string? title, string? text, string[]? attached, bool pinned, string? key)
+    {
+        var (named, said) = (Titled(title), Said(text, Most, "글은"));
+        if (pinned) Leads(me);
+        if (key is { Length: > 64 }) throw new Refused(400, "잘못된 요청입니다.");
+        lock (gate)
+        {
+            if (key is not null && all.Values.Reverse().Take(200).FirstOrDefault(p => p.From == me.Id && p.Key == key) is { } same) return same.N;
+            var post = Save(new(last + 1, me.Id, me.Name, DateTimeOffset.UtcNow, named, said, Bound(me, attached, []), Pinned: pinned, Key: key));
+            last = post.N;
+            Settle(post);
+            return post.N;
+        }
+    }
+
+    public void Edit(Member me, long n, string? title, string? text, string[]? attached)
+    {
+        var (named, said) = (Titled(title), Said(text, Most, "글은"));
+        lock (gate)
+        {
+            var post = Find(n);
+            Own(me, post.From);
+            var before = post.Files ?? [];
+            var changed = Save(post with { Title = named, Text = said, Files = attached is null ? post.Files : Bound(me, attached, before), Edited = true });
+            Settle(changed);
+            foreach (var gone in before.Where(f => changed.Files?.Contains(f) != true)) Drop(gone.Id);
+        }
+    }
+
+    public void Erase(Member me, long n)
+    {
+        lock (gate)
+        {
+            var post = Find(n);
+            if (!me.Owner) Own(me, post.From);
+            Save(new(post.N, post.From, post.Name, post.At, "", "", Deleted: true, Key: post.Key)); // 번호를 다시 쓰지 않게 자리는 남김
+            foreach (var file in post.Files ?? []) Drop(file.Id);
+        }
+    }
+
+    public void Pin(Member me, long n, bool yes)
+    {
+        Leads(me);
+        lock (gate) Save(Find(n) with { Pinned = yes });
+    }
+
+    public void Say(Member me, long n, string? text)
+    {
+        var said = Said(text, 2000, "댓글은");
+        if (said.Length == 0) throw new Refused(400, "댓글을 적어 주세요.");
+        lock (gate)
+        {
+            var post = Find(n);
+            var before = post.Comments ?? [];
+            if (before.Length >= MostComments) throw new Refused(400, "이 글에는 댓글을 더 달 수 없습니다.");
+            Save(post with { Comments = [.. before, new(before.Length == 0 ? 1 : before[^1].N + 1, me.Id, me.Name, DateTimeOffset.UtcNow, said)] });
+        }
+    }
+
+    /// <param name="text">null이면 지움.</param>
+    public void Resay(Member me, long n, long comment, string? text)
+    {
+        var said = text is null ? null : Said(text, 2000, "댓글은");
+        if (said is "") throw new Refused(400, "댓글을 적어 주세요.");
+        lock (gate)
+        {
+            var post = Find(n);
+            var one = post.Comments?.FirstOrDefault(c => c.N == comment) ?? throw new Refused(404, "지웠거나 없는 댓글입니다.");
+            if (said is not null || !me.Owner) Own(me, one.From);
+            Save(post with { Comments = said is null ? [.. post.Comments!.Where(c => c != one)] : [.. post.Comments!.Select(c => c == one ? c with { Text = said, Edited = true } : c)] });
+        }
+    }
+
+    static void Own(Member me, string from)
+    {
+        if (from != me.Id) throw new Refused(403, "내가 쓴 것만 바꿀 수 있습니다.");
+    }
+
+    static void Leads(Member me)
+    {
+        if (!me.Owner) throw new Refused(403, "공지는 주인만 정할 수 있습니다.");
+    }
+
+    // ── 붙인 파일 ──
+
+    /// <summary>글을 올리기 전에 파일부터 받아 둠. 하루 안에 글에 붙지 않으면 버림.</summary>
+    public Media Attach(Member me, string temp, string? name)
+    {
+        var clean = (name ?? "").Normalize().Trim().Replace('/', '_');
+        if (clean.Length is 0 or > 200 || clean.Any(char.IsControl)) throw new Refused(400, "파일 이름은 1~200자여야 합니다.");
+        lock (gate)
+        {
+            foreach (var old in loose.Values.Where(l => l.At < DateTimeOffset.UtcNow.AddDays(-1)).ToList())
+            {
+                loose.Remove(old.File.Id);
+                Drop(old.File.Id);
+            }
+            var kept = new Media(Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(24)), clean, new FileInfo(temp).Length);
+            File.Move(temp, Path.Combine(files, kept.Id));
+            loose[kept.Id] = (me.Id, kept, DateTimeOffset.UtcNow);
+            return kept;
+        }
+    }
+
+    /// <summary>글에 붙일 파일. 이미 이 글에 있던 것과 내가 방금 올린 것만 됨.</summary>
+    Media[]? Bound(Member me, string[]? ids, Media[] before)
+    {
+        if (ids is null or []) return null;
+        if (ids.Length > MostFiles) throw new Refused(400, $"파일은 {MostFiles}개까지 붙일 수 있습니다.");
+        return [.. ids.Distinct().Select(id => before.FirstOrDefault(f => f.Id == id)
+            ?? (loose.TryGetValue(id, out var one) && one.Who == me.Id ? one.File : throw new Refused(409, "붙인 파일이 없어졌습니다. 다시 붙여 주세요.")))];
+    }
+
+    void Settle(News post)
+    {
+        foreach (var file in post.Files ?? []) loose.Remove(file.Id);
+    }
+
+    void Drop(string id)
+    {
+        try { File.Delete(Path.Combine(files, id)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.Error.WriteLine($"소식의 파일을 치우지 못함: {e.Message}"); }
+    }
+
+    /// <summary>올라온 글에 붙은 파일만 내줌.</summary>
+    public (string Path, string Name) FileOf(string id)
+    {
+        lock (gate)
+        {
+            var found = all.Values.SelectMany(p => p.Files ?? []).FirstOrDefault(f => f.Id == id) ?? throw new Refused(404, "지웠거나 없는 파일입니다.");
+            var path = Path.Combine(files, found.Id);
+            return File.Exists(path) ? (path, found.Name) : throw new Refused(404, "파일이 없어졌습니다.");
+        }
+    }
+}

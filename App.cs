@@ -26,6 +26,8 @@ static partial class App
     record RoomChange(string? Name, string[]? Add);
     record MessageBody(string? Text, string? File, long Media, long Reply);
     record EditBody(string? Text);
+    record NewsBody(string? Title, string? Text, string[]? Files, bool Pinned, string? Key);
+    record PinBody(bool Yes);
     record FaceBody(string? Face);
     record ReadBody(long N);
     record MoveBody(string? From, string? To);
@@ -50,6 +52,7 @@ static partial class App
         using var only = await Alone(options.Data, instead: ready is not null, stop);
         var hub = new Hub();
         using var store = new Store(options.Data);
+        var board = new Board(options.Data, store);
         using var push = new Push(options.Data, store, hub);
         var voice = new Voice(hub, store, push);
         var log = new Activity(options.Data);
@@ -88,9 +91,10 @@ static partial class App
         var tickets = new Tickets();
         app.Use((context, next) => Guard(context, next, store, tickets));
         MapScreens(app);
-        MapPeople(app, options, hub, store, log, relay, cloud, keeper, post, voice, push);
+        MapPeople(app, options, hub, store, log, relay, cloud, keeper, post, voice, push, board);
         MapPhones(app, store, push, tickets);
         MapChat(app, hub, store, files, log, keeper, voice, push);
+        MapBoard(app, board, hub, store, files, keeper);
         MapFiles(app, store, files, log, links);
         MapLinks(app, links, hub, store, log, () => relay.Url ?? cloud.Url);
         MapPapers(app, papers, files, log);
@@ -157,7 +161,7 @@ static partial class App
 
     // ── 사람과 연결 ──
 
-    static void MapPeople(WebApplication app, Options options, Hub hub, Store store, Activity log, RelayLink relay, Cloud cloud, Keeper keeper, Signpost post, Voice voice, Push push)
+    static void MapPeople(WebApplication app, Options options, Hub hub, Store store, Activity log, RelayLink relay, Cloud cloud, Keeper keeper, Signpost post, Voice voice, Push push, Board board)
     {
         app.MapPost("/api/join", (JoinBody body, HttpContext c) =>
         {
@@ -225,6 +229,7 @@ static partial class App
                 invites = me.Owner ? store.Invites().Select(i => new { i.Id, i.Until, i.Member, i.Email, old = site is not null && i.Site is not null && i.Site != site }) : null,
                 knocks = me.Owner ? knocks.Waiting().Select(k => new { k.Key, k.Name, k.Email, k.Number }) : null,
                 folder = me.Owner ? options.Folder.Normalize() : null,
+                board = new { lead = me.Owner }, // 없으면 소식을 모르는 예전 모아
             };
         });
 
@@ -360,6 +365,59 @@ static partial class App
             if (who is null || who.Contains(me.Id)) hub.Send(new { type = "typing", room, member = me.Id }, who, except: me.Id);
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException or KeyNotFoundException) { }
+    }
+
+    static void MapBoard(WebApplication app, Board board, Hub hub, Store store, Files files, Keeper keeper)
+    {
+        object Changed(long n)
+        {
+            hub.Send(new { type = "board", n });
+            keeper.Soon();
+            return new { n };
+        }
+
+        app.MapGet("/api/board", (long? before) => board.List(before ?? long.MaxValue));
+        app.MapGet("/api/board/{n:long}", (long n) => board.One(n));
+        app.MapPost("/api/board", (NewsBody body, HttpContext c) => Changed(board.Add(Me(c), body.Title, body.Text, body.Files, body.Pinned, body.Key)));
+        app.MapPatch("/api/board/{n:long}", (long n, NewsBody body, HttpContext c) =>
+        {
+            board.Edit(Me(c), n, body.Title, body.Text, body.Files);
+            return Changed(n);
+        });
+        app.MapDelete("/api/board/{n:long}", (long n, HttpContext c) =>
+        {
+            board.Erase(Me(c), n);
+            return Changed(n);
+        });
+        app.MapPut("/api/board/{n:long}/pin", (long n, PinBody body, HttpContext c) =>
+        {
+            board.Pin(Me(c), n, body.Yes);
+            return Changed(n);
+        });
+
+        app.MapPost("/api/board/{n:long}/comments", (long n, EditBody body, HttpContext c) =>
+        {
+            board.Say(Me(c), n, body.Text);
+            return Changed(n);
+        });
+        app.MapPatch("/api/board/{n:long}/comments/{comment:long}", (long n, long comment, EditBody body, HttpContext c) =>
+        {
+            board.Resay(Me(c), n, comment, body.Text ?? "");
+            return Changed(n);
+        });
+        app.MapDelete("/api/board/{n:long}/comments/{comment:long}", (long n, long comment, HttpContext c) =>
+        {
+            board.Resay(Me(c), n, comment, null);
+            return Changed(n);
+        });
+
+        app.MapPut("/api/board/files", (string name, string? part, HttpContext c) =>
+            Take(files, part, c, temp => board.Attach(Still(c, store), temp, name))).WithMetadata(new RequestSizeLimitAttribute(MaxPart));
+        app.MapGet("/api/board/files/{id}", (string id, bool? show, HttpContext c) =>
+        {
+            var (path, name) = board.FileOf(id);
+            return Give(c, path, name, show == true);
+        });
     }
 
     static void MapChat(WebApplication app, Hub hub, Store store, Files files, Activity log, Keeper keeper, Voice voice, Push push)

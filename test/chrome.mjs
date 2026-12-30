@@ -48,7 +48,7 @@ export async function openChrome() {
         throw new Error(`기다려도 안 됨: ${what}`);
       };
       await until("typeof state === 'object' && !!state && !!room && socket?.readyState === 1", '화면이 열림');
-      return { run, until };
+      return { run, until, tell };
     },
     close: () => new Promise(done => { if (child.exitCode !== null || child.signalCode) return done(); child.on('exit', done); child.kill(); }),
   };

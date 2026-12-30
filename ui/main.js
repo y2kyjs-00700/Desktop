@@ -11,6 +11,7 @@ function show(name) {
   $('rail').dataset.at = name;
   if (name === 'chat') { drawTop(); if (!landed) land(); else if (near) bottom(); markRead(); }
   if (name === 'files') safely(loadFiles)();
+  if (name === 'board') enterNews();
   if (name === 'people') safely(drawPeople)();
 }
 $('rail').addEventListener('click', event => {
@@ -29,7 +30,7 @@ $('me').onclick = () => {
 
 // ── 상태 ──
 let chain = Promise.resolve(), held, asking, turn = 0;
-const watching = new Set([lookVoice]); // 상태가 바뀔 때마다 부를 것
+const watching = new Set([lookVoice, lookNews]); // 상태가 바뀔 때마다 부를 것
 /** 지금 상태를 새로 받음. 받는 사이에 길이 끊겼으면, 이미 한 일이 안 된 것처럼 보이지 않게 잠깐 기다려 이어진 다음 다시 받음. */
 async function refresh() {
   for (const end = Date.now() + 8000; ;) {
@@ -89,6 +90,7 @@ function happened(event) {
     case 'read': wasRead(event); break;
     case 'typing': heard(event); break;
     case 'files': filesChanged(); break;
+    case 'board': newsChanged(event); break;
     case 'talk': talked(event); break;
     case 'voice': voiced(event); break;
     case 'beat': beats = true; break;
@@ -144,6 +146,7 @@ async function connect() {
     $('offline').hidden = true;
     if (refused) throw refused;
     if (tab === 'files') await loadFiles();
+    if (tab === 'board') await newsAgain();
   });
   mine.binaryType = 'arraybuffer';
   mine.onmessage = event => { heardAt = Date.now(); typeof event.data === 'string' ? happened(JSON.parse(event.data)) : carried(event.data); };
@@ -233,6 +236,9 @@ function leave() {
   state = undefined;
   endTalk();
   endVoice();
+  dropNews();
+  newsList = undefined;
+  closeNews();
   room = undefined;
   socket?.close();
   byMail('모아에서 나왔습니다.');
@@ -243,7 +249,8 @@ async function inside() {
   $('app').hidden = false;
   if (innerWidth < 761) document.body.classList.add('listing');
   await openRoom(localStorage.room, true);
-  show(['chat', 'files', 'people'].includes(localStorage.tab) ? localStorage.tab : 'chat');
+  lookNews();
+  show(['chat', canBoard() && 'board', 'files', 'people'].includes(localStorage.tab) ? localStorage.tab : 'chat');
   stayAwake();
   connect();
   learnWay().catch(() => { }); // 못 해도 지금 쓰는 데는 지장 없음
@@ -303,9 +310,10 @@ if (mac) for (const [kind, order] of [['mousedown', 'drag'], ['dblclick', 'zoom'
   addEventListener(kind, event => { if (event.button === 0 && event.target.closest('.top, #rail, #dock, .look header') && !event.target.closest('button, input, label, a')) native(order); });
 addEventListener('keydown', event => {
   if (!(event.metaKey || event.ctrlKey) || event.altKey || !state || document.querySelector('dialog[open]')) return;
-  const name = { 1: 'chat', 2: 'files', 3: 'people' }[event.key];
+  const name = { 1: 'chat', 2: canBoard() && 'board', 3: 'files', 4: 'people' }[event.key];
   if (name) show(name);
   else if (event.key === 'f') find();
+  else if (event.key === 'n' && tab === 'board') $('news-new').click();
   else if (event.key === 'n' && tab === 'chat') $('new-chat').click();
   else return;
   event.preventDefault();

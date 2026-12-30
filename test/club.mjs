@@ -1,0 +1,167 @@
+// 소식 시험: 글과 공지, 댓글, 붙인 파일. 세 사람이 함께 씀.
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { noChrome, openChrome } from './chrome.mjs';
+import { Person, codeIn, data, f, here, startApp, stop, until } from './kit.mjs';
+
+let app = await startApp(/함께 쓸 폴더/);
+const owner = new Person(here), ann = new Person(here), bob = new Person(here);
+await owner.ok('POST', '/api/join', { code: codeIn(app.output), name: '주인', email: 'owner@example.com' });
+await until(async () => (await owner.ok('GET', '/api/state')).cloud === 'on', '클라우드');
+for (const [who, name] of [[ann, '안나'], [bob, '보람']]) await who.ok('POST', '/api/join', { code: codeIn((await owner.ok('POST', '/api/invites', {})).url), name });
+const write = async (who, title, more = {}) => (await who.ok('POST', '/api/board', { title, text: '', ...more })).n;
+const read = (who, n) => who.ok('GET', `/api/board/${n}`), list = (who, before) => who.ok('GET', `/api/board${before ? `?before=${before}` : ''}`);
+const upload = async (who, name, bytes = Buffer.from(name)) => (await who.ok('PUT', `/api/board/files?name=${f(name)}`, new Uint8Array(bytes))).id;
+const onDisk = () => readdirSync(join(data, 'board/files')).length;
+
+test('글을 쓰면 모두가 보고, 고치고 지우는 것은 쓴 사람만 함', async () => {
+  await bob.live();
+  const n = await write(ann, '첫 글', { text: '안녕하세요' });
+  await until(() => bob.events.some(e => e.type === 'board' && e.n === n), '바로 알림');
+  assert.deepEqual(await read(bob, n).then(p => [p.title, p.text, p.name, p.edited]), ['첫 글', '안녕하세요', '안나', false]);
+  await bob.fails(403, 'PATCH', `/api/board/${n}`, { title: '남이', text: '' });
+  await owner.fails(403, 'PATCH', `/api/board/${n}`, { title: '주인이', text: '' });
+  await bob.fails(403, 'DELETE', `/api/board/${n}`);
+  await ann.ok('PATCH', `/api/board/${n}`, { title: '고친 글', text: '반갑습니다' });
+  assert.deepEqual(await read(bob, n).then(p => [p.title, p.edited]), ['고친 글', true]);
+  await owner.ok('DELETE', `/api/board/${n}`);
+  await ann.fails(404, 'GET', `/api/board/${n}`);
+  assert.ok(await write(ann, '다음 글') > n, '지운 번호를 다시 쓰지 않음');
+});
+
+test('들어오지 않은 사람은 소식도 붙인 파일도 못 봄', async () => {
+  const id = await upload(ann, '비밀.txt'), n = await write(ann, '우리끼리', { files: [id] }), stranger = new Person(here);
+  for (const path of ['/api/board', `/api/board/${n}`, `/api/board/files/${id}`]) await stranger.fails(401, 'GET', path);
+  await stranger.fails(401, 'POST', '/api/board', { title: '몰래' });
+});
+
+test('제목이 없거나 너무 길면 올리지 않음', async () => {
+  await ann.fails(400, 'POST', '/api/board', { title: '  ', text: '내용' });
+  await ann.fails(400, 'POST', '/api/board', { title: '가'.repeat(101) });
+  await ann.fails(400, 'POST', '/api/board', { title: '긴 글', text: '가'.repeat(10001) });
+  const n = await write(ann, '아주 긴 글', { text: '가'.repeat(10000) });
+  assert.equal((await read(bob, n)).text.length, 10000);
+});
+
+test('공지는 주인만 정하고, 맨 위에 따로 나옴', async () => {
+  await ann.fails(403, 'POST', '/api/board', { title: '내가 공지', pinned: true });
+  const n = await write(owner, '회칙', { pinned: true }), other = await write(ann, '잡담');
+  await ann.fails(403, 'PUT', `/api/board/${other}/pin`, { yes: true });
+  const now = await list(bob);
+  assert.deepEqual(now.pinned.map(p => p.n), [n]);
+  assert.ok(!now.posts.some(p => p.n === n));
+  await owner.ok('PUT', `/api/board/${n}/pin`, { yes: false });
+  assert.ok((await list(bob)).posts.some(p => p.n === n), '내린 공지도 남음');
+});
+
+test('붙인 파일은 이름 그대로 받고, 남이 올려 둔 것은 못 붙이고, 빼거나 지우면 디스크에서도 없어짐', async () => {
+  const before = onDisk(), [a, b] = [await upload(ann, '사진 가.png'), await upload(ann, '회의록.txt')];
+  await bob.fails(409, 'POST', '/api/board', { title: '가로채기', files: [a] });
+  await bob.fails(404, 'GET', `/api/board/files/${a}`); // 글에 붙기 전에는 아무도 못 봄
+  const n = await write(ann, '파일 있는 글', { files: [a, b] });
+  assert.deepEqual((await read(bob, n)).files.map(x => x.name), ['사진 가.png', '회의록.txt']);
+  assert.equal((await list(bob)).posts.find(p => p.n === n).picture, a);
+  const got = await bob.call('GET', `/api/board/files/${b}`);
+  assert.match(got.headers.get('content-disposition'), /attachment/);
+  assert.equal(await got.text(), '회의록.txt');
+  await bob.fails(404, 'GET', '/api/board/files/..%2F1.json');
+  await ann.ok('PATCH', `/api/board/${n}`, { title: '파일 하나', files: [b] });
+  await bob.fails(404, 'GET', `/api/board/files/${a}`);
+  await ann.ok('PATCH', `/api/board/${n}`, { title: '글만 고침' }); // files가 없으면 그대로 둠
+  assert.equal((await read(bob, n)).files.length, 1);
+  await ann.ok('DELETE', `/api/board/${n}`);
+  assert.equal(onDisk(), before);
+});
+
+test('같은 글을 다시 올려도 하나만 남음', async () => {
+  const key = 'a'.repeat(48), n = await write(ann, '한 번만', { key });
+  assert.equal(await write(ann, '한 번만', { key }), n);
+  assert.notEqual(await write(bob, '한 번만', { key }), n);
+});
+
+test('댓글은 쓴 사람이 고치고, 쓴 사람과 주인이 지움', async () => {
+  const n = await write(ann, '댓글 받는 글');
+  await bob.ok('POST', `/api/board/${n}/comments`, { text: '하나' });
+  await ann.ok('POST', `/api/board/${n}/comments`, { text: '둘' });
+  await ann.fails(400, 'POST', `/api/board/${n}/comments`, { text: ' ' });
+  await ann.fails(403, 'PATCH', `/api/board/${n}/comments/1`, { text: '남의 것' });
+  await owner.fails(403, 'PATCH', `/api/board/${n}/comments/1`, { text: '주인도 못 고침' });
+  await ann.fails(403, 'DELETE', `/api/board/${n}/comments/1`);
+  await bob.fails(400, 'PATCH', `/api/board/${n}/comments/1`, {});
+  await bob.ok('PATCH', `/api/board/${n}/comments/1`, { text: '하나 고침' });
+  assert.deepEqual((await read(ann, n)).comments.map(c => [c.n, c.name, c.text, c.edited]), [[1, '보람', '하나 고침', true], [2, '안나', '둘', false]]);
+  await owner.ok('DELETE', `/api/board/${n}/comments/1`);
+  assert.deepEqual((await read(ann, n)).comments.map(c => c.n), [2]);
+  assert.equal((await list(ann)).posts.find(p => p.n === n).comments, 1);
+});
+
+test('여럿이 한꺼번에 댓글을 달아도 하나도 빠지지 않음', async () => {
+  const n = await write(ann, '붐비는 글');
+  await Promise.all([owner, ann, bob].flatMap(who => Array.from({ length: 10 }, (_, i) => who.ok('POST', `/api/board/${n}/comments`, { text: `${i}` }))));
+  assert.deepEqual((await read(ann, n)).comments.map(c => c.n), Array.from({ length: 30 }, (_, i) => i + 1));
+});
+
+test('지난 소식은 조금씩 이어서 받음', async () => {
+  for (let i = 0; i < 35; i++) await write(bob, `글 ${i}`);
+  const first = await list(ann), second = await list(ann, first.posts.at(-1).n);
+  assert.deepEqual([first.posts.length, first.more], [30, true]);
+  assert.ok(second.posts.length > 0 && second.posts[0].n < first.posts.at(-1).n);
+});
+
+test('껐다 켜도 남고, 깨진 글 하나가 나머지를 막지 않음', async () => {
+  const id = await upload(ann, '남는 파일.txt'), n = await write(ann, '남는 글', { files: [id] }), loose = await upload(ann, '붙이지 않은 것.txt');
+  await ann.ok('POST', `/api/board/${n}/comments`, { text: '남는 댓글' });
+  const before = onDisk();
+  await stop(app);
+  app = await startApp(/함께 쓸 폴더/);
+  assert.deepEqual(await read(bob, n).then(p => [p.title, p.files[0].name, p.comments[0].text]), ['남는 글', '남는 파일.txt', '남는 댓글']);
+  assert.equal(onDisk(), before - 1, '붙이지 않은 파일은 치움');
+  await ann.fails(409, 'POST', '/api/board', { title: '없어진 파일', files: [loose] });
+  await stop(app);
+  writeFileSync(join(data, 'board/99999.json'), '{"n":99999,"tit');
+  app = await startApp(/함께 쓸 폴더/);
+  assert.equal((await read(bob, n)).title, '남는 글');
+  await bob.fails(404, 'GET', '/api/board/99999');
+  assert.equal(await write(bob, '그다음'), 100000);
+});
+
+// ── 화면 ──
+const chrome = noChrome ? null : await openChrome();
+after(() => chrome?.close());
+const skip = noChrome;
+
+test('화면에서 글을 쓰고, 다른 사람 화면에 바로 나타나고, 댓글을 닮', { skip }, async () => {
+  const mine = await chrome.page(here, ann.cookie), theirs = await chrome.page(here, bob.cookie);
+  await theirs.run("show('board');");
+  await mine.run("show('board'); $('news-new').click();");
+  await mine.until("document.querySelector('.news-write')", '글쓰기');
+  await mine.run(`const [t, w] = document.querySelectorAll('.news-write input[aria-label=제목], .news-write textarea');
+    t.value = '화면에서 쓴 글'; t.dispatchEvent(new Event('input')); w.value = '<b>굵게</b> https://example.com/a'; w.dispatchEvent(new Event('input'));
+    const files = new DataTransfer(); files.items.add(new File(['붙임'], '붙임.txt')); const i = document.querySelector('.news-write input[type=file]'); i.files = files.files; i.onchange();
+    document.querySelector('.news-write .main').click();`);
+  await mine.until("!document.querySelector('.news-write') && document.querySelector('#news-body h2')?.textContent === '화면에서 쓴 글'", '올림');
+  assert.equal(await mine.run("return localStorage['news:new'] ?? ''"), '');
+  await theirs.until("[...document.querySelectorAll('.news-row strong')].some(s => s.textContent === '화면에서 쓴 글')", '다른 화면');
+  await theirs.run("[...document.querySelectorAll('.news-row')].find(r => r.textContent.includes('화면에서 쓴 글')).click();");
+  await theirs.until("document.querySelector('#news-body .words')?.textContent.startsWith('<b>굵게</b>') && document.querySelector('#news-body .words a') && document.querySelector('.news-files strong')?.textContent === '붙임.txt'", '글 내용');
+  await theirs.run("$('news-word').value = '잘 봤습니다'; $('news-word').dispatchEvent(new Event('input')); $('news-say').requestSubmit();");
+  await mine.until("document.querySelector('.news-comment .words')?.textContent === '잘 봤습니다'", '댓글이 바로 보임');
+  assert.equal(await theirs.run("return $('news-word').value"), '');
+});
+
+test('쓰던 글과 댓글은 화면을 닫거나 새로 열어도 남음', { skip }, async () => {
+  const page = await chrome.page(here, bob.cookie);
+  await page.run("show('board'); $('news-new').click();");
+  await page.until("document.querySelector('.news-write')", '글쓰기');
+  await page.run("const t = document.querySelector('.news-write input[aria-label=제목]'); t.value = '쓰다 만 글'; t.dispatchEvent(new Event('input')); document.querySelector('.news-write').close();");
+  await page.until("document.querySelector('#news-list .draft')", '목록에 쓰던 글');
+  await page.run("location.reload();");
+  await page.until("typeof state === 'object' && !!state && tab === 'board' && document.querySelector('#news-list .draft')", '다시 엶');
+  await page.run("$('news-new').click();");
+  await page.until("document.querySelector('.news-write input[aria-label=제목]')?.value === '쓰다 만 글'", '이어서 씀');
+  await page.run("document.querySelector('.news-kept button').click();");
+  await page.until("document.querySelectorAll('.news-write').length === 1 && document.querySelector('.news-write input[aria-label=제목]').value === ''", '지우고 새로');
+  assert.equal(await page.run("return localStorage['news:new'] ?? ''"), '');
+});
