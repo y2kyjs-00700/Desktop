@@ -110,6 +110,31 @@ test('지난 소식은 조금씩 이어서 받음', async () => {
   assert.ok(second.posts.length > 0 && second.posts[0].n < first.posts.at(-1).n);
 });
 
+test('안 읽은 소식을 사람마다 세고, 열면 읽은 것이 되고, 껐다 켜도 남음', async () => {
+  const fresh = async who => (await who.ok('GET', '/api/board/fresh')).fresh;
+  const late = new Person(here); // 이제 들어온 사람은 지난 글이 모두 읽은 것
+  await late.ok('POST', '/api/join', { code: codeIn((await owner.ok('POST', '/api/invites', {})).url), name: '늦게' });
+  assert.equal(await fresh(late), 0);
+  const [ownerBefore, bobBefore] = [await fresh(owner), await fresh(bob)];
+  const n = await write(ann, '읽음 시험');
+  assert.deepEqual([await fresh(owner), await fresh(bob), await fresh(late), await fresh(ann)], [ownerBefore + 1, bobBefore + 1, 1, await fresh(ann)]);
+  assert.equal((await list(ann)).posts.find(p => p.n === n).fresh, false); // 내가 쓴 글은 새 글이 아님
+  const row = (await list(late)).posts.find(p => p.n === n);
+  assert.equal(row.fresh, true);
+  assert.equal((await late.ok('GET', '/api/state')).board.fresh, 1);
+  await read(late, n);
+  assert.deepEqual([await fresh(late), (await list(late)).posts.find(p => p.n === n).fresh], [0, false]);
+  assert.equal(await fresh(owner), ownerBefore + 1); // 남이 읽어도 내 것은 그대로
+  const gone = await write(ann, '지울 글');
+  assert.equal(await fresh(late), 1);
+  await ann.ok('DELETE', `/api/board/${gone}`);
+  assert.equal(await fresh(late), 0); // 지운 글은 세지 않음
+  await write(ann, '켜도 남는지');
+  await stop(app);
+  app = await startApp(/함께 쓸 폴더/);
+  assert.deepEqual([await fresh(late), (await list(late)).posts.find(p => p.n === n).fresh], [1, false]);
+});
+
 test('껐다 켜도 남고, 깨진 글 하나가 나머지를 막지 않음', async () => {
   const id = await upload(ann, '남는 파일.txt'), n = await write(ann, '남는 글', { files: [id] }), loose = await upload(ann, '붙이지 않은 것.txt');
   await ann.ok('POST', `/api/board/${n}/comments`, { text: '남는 댓글' });

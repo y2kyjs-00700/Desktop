@@ -8,6 +8,13 @@ record Comment(long N, string From, string Name, DateTimeOffset At, string Text,
 record News(long N, string From, string Name, DateTimeOffset At, string Title, string Text, Media[]? Files = null, Comment[]? Comments = null,
     bool Pinned = false, bool Edited = false, bool Deleted = false, string? Key = null);
 
+/// <summary>한 사람이 어디까지 읽었나. Floor 이하는 모두 읽은 것으로 침(처음 본 때나 이 기능이 생기기 전의 글).</summary>
+sealed class Reading
+{
+    public long Floor { get; init; }
+    public HashSet<long> Read { get; init; } = [];
+}
+
 /// <summary>
 /// 소식. 대화에 밀려나지 않는 글과 공지이고, 들어온 사람은 모두 봄.
 /// 글마다 파일 하나(board/번호.json)에 적으므로, 하나가 깨져도 나머지는 남음. 붙인 파일은 board/files에 둠.
@@ -20,6 +27,9 @@ sealed class Board
     readonly string folder, files;
     readonly Store store;
     readonly SortedDictionary<long, News> all = [];
+    /// <summary>사람마다 읽은 글. board/reads.json에 적음(이름이 숫자가 아니라 글로 읽지 않음).</summary>
+    readonly Dictionary<string, Reading> reads;
+    readonly string readsFile;
     /// <summary>올렸지만 아직 글에 붙지 않은 파일.</summary>
     readonly Dictionary<string, (string Who, Media File, DateTimeOffset At)> loose = [];
     long last;
@@ -28,6 +38,9 @@ sealed class Board
     {
         (folder, files, this.store) = (Path.Combine(data, "board"), Path.Combine(data, "board", "files"), store);
         Directory.CreateDirectory(files);
+        readsFile = Path.Combine(folder, "reads.json");
+        try { reads = JsonSerializer.Deserialize<Dictionary<string, Reading>>(File.ReadAllText(readsFile), Disk.Json) ?? []; }
+        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException) { reads = []; } // 없거나 깨졌으면 모두 읽은 것으로 다시 시작
         var whole = true;
         foreach (var file in Directory.EnumerateFiles(folder, "*.json"))
         {
@@ -48,30 +61,73 @@ sealed class Board
     // ── 보기 ──
 
     /// <summary>공지는 모두, 나머지는 새것부터 조금씩.</summary>
-    public object List(long before)
+    public object List(long before, string me)
     {
         lock (gate)
         {
             var names = Names();
+            var mine = Of(me);
+            object Row(News p) => Board.Row(p, names, Fresh(p, me, mine));
             var rest = all.Values.Reverse().Where(p => !p.Deleted && !p.Pinned && p.N < before).Take(Few + 1).ToList();
             return new
             {
-                pinned = all.Values.Reverse().Where(p => !p.Deleted && p.Pinned).Select(p => Row(p, names)).ToList(),
-                posts = rest.Take(Few).Select(p => Row(p, names)).ToList(),
+                pinned = all.Values.Reverse().Where(p => !p.Deleted && p.Pinned).Select(Row).ToList(),
+                posts = rest.Take(Few).Select(Row).ToList(),
                 more = rest.Count > Few,
+                fresh = Count(me, mine),
             };
         }
     }
 
-    public object One(long n)
+    /// <summary>글을 열면 읽은 것으로 침.</summary>
+    public object One(long n, string me)
     {
-        lock (gate) return Full(Find(n), Names());
+        lock (gate)
+        {
+            var post = Find(n);
+            var mine = Of(me);
+            if (Fresh(post, me, mine))
+            {
+                mine.Read.Add(n);
+                SaveReads();
+            }
+            return Full(post, Names());
+        }
+    }
+
+    // ── 안 읽은 글 ──
+
+    /// <summary>안 읽은 소식 수. 왼쪽 소식 단추에 붙임.</summary>
+    public int Unread(string me)
+    {
+        lock (gate) return Count(me, Of(me));
+    }
+
+    int Count(string me, Reading mine) => all.Values.Count(p => !p.Deleted && Fresh(p, me, mine));
+
+    static bool Fresh(News p, string me, Reading mine) => p.From != me && p.N > mine.Floor && !mine.Read.Contains(p.N);
+
+    /// <summary>처음 보는 사람은 지금까지의 글을 모두 읽은 것으로 침. 들어오자마자 수십 개가 새 글로 뜨지 않게.</summary>
+    Reading Of(string me)
+    {
+        if (reads.TryGetValue(me, out var mine)) return mine;
+        reads[me] = mine = new() { Floor = last };
+        SaveReads();
+        return mine;
+    }
+
+    void SaveReads()
+    {
+        foreach (var mine in reads.Values) mine.Read.RemoveWhere(n => n <= mine.Floor || !all.ContainsKey(n) || all[n].Deleted); // 쓸모없어진 번호는 버림
+        try { Disk.Replace(readsFile, reads); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.Error.WriteLine($"읽은 소식을 적지 못함: {e.Message}"); }
     }
 
     Dictionary<string, string> Names() => store.Members().ToDictionary(m => m.Id, m => m.Name);
 
-    static object Row(News p, Dictionary<string, string> names) => new
+    static object Row(News p, Dictionary<string, string> names, bool fresh) => new
     {
+        fresh,
         p.N, p.From, name = names.GetValueOrDefault(p.From, p.Name), p.At, p.Title, text = p.Text.Length > 160 ? p.Text[..(char.IsHighSurrogate(p.Text[159]) ? 159 : 160)] : p.Text,
         p.Pinned, files = p.Files?.Length ?? 0, picture = p.Files?.FirstOrDefault(f => Pictures.Contains(Path.GetExtension(f.Name).ToLowerInvariant()) && f.Size < 40_000_000)?.Id, comments = p.Comments?.Length ?? 0,
     };

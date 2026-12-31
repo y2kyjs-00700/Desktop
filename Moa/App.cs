@@ -229,7 +229,7 @@ static partial class App
                 invites = me.Owner ? store.Invites().Select(i => new { i.Id, i.Until, i.Member, i.Email, old = site is not null && i.Site is not null && i.Site != site }) : null,
                 knocks = me.Owner ? knocks.Waiting().Select(k => new { k.Key, k.Name, k.Email, k.Number }) : null,
                 folder = me.Owner ? options.Folder.Normalize() : null,
-                board = new { lead = me.Owner }, // 없으면 소식을 모르는 예전 모아
+                board = new { lead = me.Owner, fresh = board.Unread(me.Id) }, // 없으면 소식을 모르는 예전 모아
             };
         });
 
@@ -376,8 +376,9 @@ static partial class App
             return new { n };
         }
 
-        app.MapGet("/api/board", (long? before) => board.List(before ?? long.MaxValue));
-        app.MapGet("/api/board/{n:long}", (long n) => board.One(n));
+        app.MapGet("/api/board", (long? before, HttpContext c) => board.List(before ?? long.MaxValue, Me(c).Id));
+        app.MapGet("/api/board/{n:long}", (long n, HttpContext c) => board.One(n, Me(c).Id));
+        app.MapGet("/api/board/fresh", (HttpContext c) => new { fresh = board.Unread(Me(c).Id) });
         app.MapPost("/api/board", (NewsBody body, HttpContext c) =>
         {
             var n = board.Add(Me(c), body.Title, body.Text, body.Files, body.Pinned, body.Key, out var fresh);

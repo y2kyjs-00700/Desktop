@@ -58,3 +58,5 @@
   #news-body article { padding-top: 16px; }
   .news-shots { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); }
 }
+.news-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--gold); flex: none; align-self: center; }
+.news-row.fresh strong { font-weight: 760; }

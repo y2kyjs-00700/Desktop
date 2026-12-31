@@ -23,6 +23,7 @@ async function loadNews() {
   }
   if (mine !== newsDue) return;
   newsList = got;
+  newsFresh(got.fresh);
   drawNews();
 }
 async function olderNews() {
@@ -48,10 +49,10 @@ function drawNews() {
   ]);
 }
 function newsRow(p, on) {
-  return el('button', { className: 'room news-row', ariaCurrent: on ? 'true' : null, onclick: safely(() => openNews(p.n)) },
+  return el('button', { className: `room news-row${p.fresh ? ' fresh' : ''}`, ariaCurrent: on ? 'true' : null, onclick: safely(() => openNews(p.n)) },
     p.pinned ? el('span', { className: 'news-mark pin' }, icon('pin')) : face(person(p.from) ?? { id: p.from, name: p.name }),
     el('span', { className: 'about' },
-      el('span', { className: 'line' }, el('strong', {}, p.title), el('time', {}, brief(p.at))),
+      el('span', { className: 'line' }, p.fresh && el('i', { className: 'news-dot', role: 'img', ariaLabel: '안 읽은 글' }), el('strong', {}, p.title), el('time', {}, brief(p.at))),
       el('span', { className: 'line' }, el('span', { className: 'said' }, `${p.name}${p.text ? `: ${p.text}` : ''}`),
         p.files > 0 && !p.picture && icon('clip'), p.comments > 0 && el('small', { className: 'news-count', ariaLabel: `댓글 ${p.comments}개` }, icon('chat'), p.comments))),
     p.picture && el('img', { className: 'news-thumb', src: `/api/board/files/${p.picture}?show=true`, alt: '', loading: 'lazy' }));
@@ -65,6 +66,7 @@ async function openNews(n, stay) {
   if (mine !== newsTurn) return;
   const moved = newsAt !== n;
   [newsAt, newsOne] = [n, post];
+  readNews(n);
   if (!stay) document.body.classList.remove('listing');
   if (moved) {
     newsParts.had.clear();
@@ -208,10 +210,24 @@ async function writeNews(post) {
   await loadNews();
 }
 
+// ── 안 읽은 글 ──
+let newsUnread = 0;
+/** 왼쪽 소식 단추에 안 읽은 글 수를 붙임. */
+function newsFresh(count) {
+  newsUnread = count ?? 0;
+  $('rail-fresh').hidden = !newsUnread || !canBoard();
+  $('rail-fresh').textContent = newsUnread > 99 ? '99+' : newsUnread;
+}
+/** 연 글은 서버가 읽은 것으로 적으므로, 화면도 다시 묻지 않고 바로 지움. */
+function readNews(n) {
+  for (const p of [...(newsList?.pinned ?? []), ...(newsList?.posts ?? [])]) if (p.n === n && p.fresh) { p.fresh = false; newsFresh(newsUnread - 1); }
+}
+
 // ── 다른 화면과 잇기 ──
 /** 예전 모아에 들어가 있으면 소식이 없으므로 단추를 숨김. */
 function lookNews() {
   $('rail-news').hidden = !canBoard();
+  newsFresh(state?.board?.fresh);
   if (!canBoard() && tab === 'board') show('chat');
 }
 let newsTimer;
@@ -225,6 +241,7 @@ async function newsAgain() {
 function newsChanged() {
   clearTimeout(newsTimer);
   if (tab === 'board') newsTimer = setTimeout(() => newsAgain().catch(error => { if (error.status) newsBad(error); }), 80); // 끊긴 것이면 이어질 때 새로 받음
+  else if (canBoard()) newsTimer = setTimeout(() => api('GET', '/api/board/fresh').then(got => newsFresh(got.fresh), () => { }), 300); // 다른 화면에서는 수만 셈
 }
 function enterNews() {
   if (!newsAt && innerWidth < 761) document.body.classList.add('listing');
