@@ -94,7 +94,7 @@ sealed class Push : IDisposable
         var people = store.Members();
         var name = NameOf(people, post.From, post.Name);
         foreach (var member in people.Where(m => m.Id != by))
-            Send(member.Id, NewsRoom(post.N), post.Pinned ? $"공지 · {name}" : $"새 소식 · {name}", post.Title, $"n{post.N}", TimeSpan.FromDays(3));
+            Send(member.Id, NewsRoom(post.N), post.Pinned ? $"공지 · {name}" : post.Poll is not null ? $"새 투표 · {name}" : $"새 소식 · {name}", post.Title, $"n{post.N}", TimeSpan.FromDays(3));
     }
 
     /// <summary>댓글은 그 글을 쓴 사람과 먼저 댓글을 단 사람에게만. 모두에게 보내면 너무 자주 울림.</summary>

@@ -54,7 +54,7 @@ function newsRow(p, on) {
     el('span', { className: 'about' },
       el('span', { className: 'line' }, p.fresh && el('i', { className: 'news-dot', role: 'img', ariaLabel: '안 읽은 글' }), el('strong', {}, p.title), el('time', {}, brief(p.at))),
       el('span', { className: 'line' }, el('span', { className: 'said' }, `${p.name}${p.text ? `: ${p.text}` : ''}`),
-        p.files > 0 && !p.picture && icon('clip'), p.comments > 0 && el('small', { className: 'news-count', ariaLabel: `댓글 ${p.comments}개` }, icon('chat'), p.comments))),
+        p.poll && icon('poll'), p.files > 0 && !p.picture && icon('clip'), p.comments > 0 && el('small', { className: 'news-count', ariaLabel: `댓글 ${p.comments}개` }, icon('chat'), p.comments))),
     p.picture && el('img', { className: 'news-thumb', src: `/api/board/files/${p.picture}?show=true`, alt: '', loading: 'lazy' }));
 }
 
@@ -98,11 +98,30 @@ function drawPost() {
     ...(p.text ? [part('text', p.text, () => el('p', { className: 'words' }, linked(p.text)))] : []),
     ...(shots.length ? [part('shots', shots, () => el('div', { className: `news-shots${shots.length === 1 ? ' one' : ''}` }, shots.map((f, i) => el('button', { ariaLabel: `${f.name} 크게 보기`, onclick: () => look(shots.map(newsLook), i) },
       kindOf(f.name).id === 'image' ? el('img', { src: `/api/board/files/${f.id}?show=true`, alt: f.name, loading: 'lazy' }) : [el('video', { src: `/api/board/files/${f.id}?show=true#t=0.1`, preload: 'metadata', muted: true, playsInline: true }), el('span', { className: 'news-play' }, icon('play'))]))))] : []),
+    ...(p.poll ? [part('poll', [p.poll, state.me.id], () => pollBox(p))] : []),
     ...(rest.length ? [part('files', rest, () => el('ul', { className: 'rows news-files' }, rest.map((f, i) => el('li', {}, sheetIcon(f.name), el('button', { className: 'open grow', onclick: () => look(rest.map(newsLook), i) }, el('strong', {}, f.name), el('small', {}, size(f.size))),
       el('button', { className: 'icon', title: `${f.name} 받기`, onclick: () => get(newsFile(f)) }, icon('download'))))))] : []),
     part('said', p.comments.length, () => el('h3', {}, p.comments.length ? `댓글 ${p.comments.length}` : '아직 댓글이 없습니다')),
     ...p.comments.map(c => part(`c${c.n}`, [c, when(c.at)], () => commentRow(p, c))),
   ]);
+}
+/** 투표 칸. 누르면 바로 표가 들어가고, 다시 누르면 거둠. 하나만 고르는 투표는 다른 것을 누르면 옮겨 감. */
+function pollBox(p) {
+  const { options, multi, closed, people, mine } = p.poll, most = Math.max(1, ...options.map(o => o.voters.length));
+  const can = p.from === state.me.id || state.me.owner;
+  const pick = i => safely(async () => {
+    const chosen = mine.includes(i) ? mine.filter(x => x !== i) : multi ? [...mine, i] : [i];
+    await api('PUT', `/api/board/${p.n}/vote`, { choices: chosen });
+    await openNews(p.n, true);
+  });
+  return el('section', { className: `news-poll${closed ? ' closed' : ''}` },
+    el('div', { className: 'line' }, icon('poll'), el('strong', {}, '투표'), el('small', {}, [multi ? '여러 개 고르기' : '하나 고르기', `${people}명 참여`, closed && '끝남'].filter(Boolean).join(' · '))),
+    el('ol', {}, options.map((o, i) => el('li', {},
+      el('button', { className: `pick${mine.includes(i) ? ' on' : ''}`, disabled: closed, role: multi ? 'checkbox' : 'radio', ariaChecked: String(mine.includes(i)), onclick: pick(i) },
+        el('span', { className: 'bar', style: `width: ${o.voters.length / most * 100}%` }),
+        el('span', { className: 'mark' }, mine.includes(i) && icon('check')), el('span', { className: 'grow' }, o.text), el('b', {}, o.voters.length)),
+      o.voters.length > 0 && el('small', { className: 'who' }, o.voters.join(', '))))),
+    can && el('button', { className: 'text', onclick: safely(() => api('PUT', `/api/board/${p.n}/poll`, { yes: !closed }).then(() => openNews(p.n, true))) }, closed ? '투표 다시 열기' : '투표 끝내기'));
 }
 const newsLook = f => ({ name: f.name, url: newsFile(f), note: size(f.size), actions: [['download', '받기', () => get(newsFile(f))]] });
 function commentRow(p, c) {
@@ -154,15 +173,25 @@ $('news-say').onsubmit = event => {
 /** post를 주면 그 글을 고침. 파일은 붙이는 대로 올려 두고, 글은 적는 대로 이 기기에 남김. */
 async function writeNews(post) {
   const slot = newsSlot(post?.n), kept = newsKept(slot);
-  const draft = kept ?? { title: post?.title ?? '', text: post?.text ?? '', files: post?.files ?? [], pinned: false, key: newPass() };
+  const draft = kept ?? { title: post?.title ?? '', text: post?.text ?? '', files: post?.files ?? [], pinned: false, key: newPass(), poll: null };
   const title = el('input', { value: draft.title, maxLength: 100, autocomplete: 'off', placeholder: '제목', ariaLabel: '제목' }), text = el('textarea', { value: draft.text, maxLength: 10000, rows: 9, placeholder: '내용', ariaLabel: '내용' });
   const pin = el('input', { type: 'checkbox', checked: draft.pinned }), chips = el('ul', { className: 'rows news-files' }), input = el('input', { type: 'file', multiple: true, hidden: true });
   let items = draft.files.map(f => ({ ...f, state: 'done' })), over = false, box;
+  // 투표는 새 글에만 붙임. 올린 뒤에는 고를 것을 바꾸지 않음
+  const poll = el('div', { className: 'news-poll-edit', hidden: !draft.poll }), multi = el('input', { type: 'checkbox', checked: !!draft.poll?.multi });
+  const choice = (value = '') => { const one = el('input', { value, maxLength: 80, autocomplete: 'off', placeholder: '고를 것', ariaLabel: '고를 것' }); one.addEventListener('input', () => keep()); return one; };
+  const choices = el('div', { className: 'choices' }, ...(draft.poll?.options ?? ['', '']).map(choice));
+  const more = el('button', { type: 'button', className: 'text', onclick: () => { if (choices.children.length >= 10) return notice('고를 것은 10개까지 둘 수 있습니다.', null, null, true); choices.append(choice()); choices.lastChild.focus(); keep(); } }, icon('plus'), '고를 것 더하기');
+  multi.addEventListener('input', () => keep());
+  poll.append(el('div', { className: 'line' }, icon('poll'), el('strong', { className: 'grow' }, '투표'), el('button', { type: 'button', className: 'icon', title: '투표 빼기', onclick: () => { poll.hidden = true; keep(); } }, icon('close'))),
+    choices, el('div', { className: 'news-tools' }, more, el('label', {}, multi, '여러 개 고를 수 있음')));
+  const pollOn = () => !poll.hidden;
   const keep = () => {
     if (over) return;
-    Object.assign(draft, { title: title.value, text: text.value, pinned: pin.checked, files: items.filter(f => f.id).map(({ id, name, size }) => ({ id, name, size })) });
+    Object.assign(draft, { title: title.value, text: text.value, pinned: pin.checked, files: items.filter(f => f.id).map(({ id, name, size }) => ({ id, name, size })),
+      poll: !post && pollOn() ? { options: [...choices.children].map(c => c.value), multi: multi.checked } : null });
     const same = post && draft.title === post.title && draft.text === post.text && JSON.stringify(draft.files.map(f => f.id)) === JSON.stringify(post.files.map(f => f.id));
-    if (same || !post && !draft.title.trim() && !draft.text.trim() && !draft.files.length) localStorage.removeItem(slot); else localStorage[slot] = JSON.stringify(draft);
+    if (same || !post && !draft.title.trim() && !draft.text.trim() && !draft.files.length && !draft.poll) localStorage.removeItem(slot); else localStorage[slot] = JSON.stringify(draft);
   };
   const drawChips = () => chips.replaceChildren(...items.map(f => el('li', {}, sheetIcon(f.name), el('span', { className: 'grow' }, el('strong', {}, f.name), f.state === 'go' ? el('progress', { max: 1, value: f.part }) : el('small', { className: f.state === 'bad' ? 'why' : '' }, f.state === 'bad' ? f.why : size(f.size))),
     f.state === 'bad' && f.file && el('button', { type: 'button', onclick: () => send(f) }, '다시'),
@@ -186,7 +215,8 @@ async function writeNews(post) {
   const restart = kept && el('p', { className: 'news-kept' }, '쓰던 글을 이어서 씁니다. ', el('button', { type: 'button', className: 'text', onclick: () => { over = true; for (const f of items) f.stop?.(); localStorage.removeItem(slot); box.close(); safely(writeNews)(post); } }, post ? '올린 글로 되돌리기' : '지우고 새로 쓰기'));
   const done = await sheet({
     title: post ? '글 고치기' : '글쓰기', ok: post ? '고치기' : '올리기', wide: true,
-    body: [restart, title, text, chips, el('div', { className: 'news-tools' }, el('button', { type: 'button', onclick: () => input.click() }, icon('clip'), '사진과 파일'), input,
+    body: [restart, title, text, !post && poll, chips, el('div', { className: 'news-tools' }, el('button', { type: 'button', onclick: () => input.click() }, icon('clip'), '사진과 파일'), input,
+      !post && el('button', { type: 'button', onclick: () => { poll.hidden = false; keep(); choices.querySelector('input:placeholder-shown')?.focus(); } }, icon('poll'), '투표'),
       !post && state.board.lead && el('label', {}, pin, '공지로 맨 위에 두기'))],
     open: node => { box = node; node.classList.add('news-write'); droppable(node.querySelector('form'), files => attach(files.map(f => f.file))); (title.value ? text : title).focus(); },
     work: async () => {
@@ -194,7 +224,9 @@ async function writeNews(post) {
       for (let going; (going = items.filter(f => f.state === 'go')).length;) await Promise.all(going.map(f => f.done));
       if (items.some(f => f.state === 'bad')) throw new Error('올리지 못한 파일이 있습니다. 다시 올리거나 빼 주세요.');
       keep();
-      const body = { title: title.value, text: text.value, files: items.map(f => f.id), pinned: pin.checked, key: draft.key };
+      const picks = pollOn() ? [...choices.children].map(c => c.value.trim()).filter(Boolean) : null;
+      if (!post && picks && picks.length < 2) { (choices.querySelector('input:placeholder-shown') ?? choices.lastChild).focus(); throw new Error('투표에는 고를 것이 둘 이상 있어야 합니다.'); }
+      const body = { title: title.value, text: text.value, files: items.map(f => f.id), pinned: pin.checked, key: draft.key, ...(!post && picks && { poll: picks, multi: multi.checked }) };
       try { var { n } = await api(post ? 'PATCH' : 'POST', post ? `/api/board/${post.n}` : '/api/board', body); } catch (error) {
         // 하루가 지났거나 모아를 다시 켜서 올려 둔 파일이 치워졌으면, 가지고 있는 것은 다시 올리고 없는 것은 골라 달라고 함
         if (error.status === 409) { const old = new Set(post?.files.map(f => f.id)); for (const f of items.filter(f => !old.has(f.id))) if (f.file) send(f); else Object.assign(f, { state: 'bad', id: undefined, why: '빼고 다시 붙여 주세요' }); drawChips(); }

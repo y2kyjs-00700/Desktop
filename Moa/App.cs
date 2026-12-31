@@ -26,7 +26,8 @@ static partial class App
     record RoomChange(string? Name, string[]? Add);
     record MessageBody(string? Text, string? File, long Media, long Reply);
     record EditBody(string? Text);
-    record NewsBody(string? Title, string? Text, string[]? Files, bool Pinned, string? Key);
+    record NewsBody(string? Title, string? Text, string[]? Files, bool Pinned, string? Key, string[]? Poll = null, bool Multi = false);
+    record VoteBody(int[]? Choices);
     record PinBody(bool Yes);
     record FaceBody(string? Face);
     record ReadBody(long N);
@@ -381,7 +382,7 @@ static partial class App
         app.MapGet("/api/board/fresh", (HttpContext c) => new { fresh = board.Unread(Me(c).Id) });
         app.MapPost("/api/board", (NewsBody body, HttpContext c) =>
         {
-            var n = board.Add(Me(c), body.Title, body.Text, body.Files, body.Pinned, body.Key, out var fresh);
+            var n = board.Add(Me(c), body.Title, body.Text, body.Files, body.Pinned, body.Key, out var fresh, body.Poll, body.Multi);
             if (fresh && board.Post(n) is { } post) push.Posted(post, post.From);
             return Changed(n);
         });
@@ -398,6 +399,17 @@ static partial class App
         app.MapPut("/api/board/{n:long}/pin", (long n, PinBody body, HttpContext c) =>
         {
             if (board.Pin(Me(c), n, body.Yes) && board.Post(n) is { } post) push.Posted(post, Me(c).Id);
+            return Changed(n);
+        });
+
+        app.MapPut("/api/board/{n:long}/vote", (long n, VoteBody body, HttpContext c) =>
+        {
+            board.Vote(Me(c), n, body.Choices);
+            return Changed(n);
+        });
+        app.MapPut("/api/board/{n:long}/poll", (long n, PinBody body, HttpContext c) =>
+        {
+            board.Close(Me(c), n, body.Yes);
             return Changed(n);
         });
 

@@ -6,7 +6,10 @@ namespace Moa;
 record Comment(long N, string From, string Name, DateTimeOffset At, string Text, bool Edited = false);
 /// <param name="Key">올리는 화면이 붙인 표. 대답이 끊겨 같은 글을 다시 올려도 하나만 남게 함.</param>
 record News(long N, string From, string Name, DateTimeOffset At, string Title, string Text, Media[]? Files = null, Comment[]? Comments = null,
-    bool Pinned = false, bool Edited = false, bool Deleted = false, string? Key = null);
+    bool Pinned = false, bool Edited = false, bool Deleted = false, string? Key = null, Poll? Poll = null);
+/// <summary>글에 붙인 투표. 고를 것은 글을 올릴 때 정하고 그 뒤로 바꾸지 않음(이미 고른 사람의 표가 엉뚱한 것을 가리키지 않게).</summary>
+/// <param name="Votes">사람 번호 → 고른 것의 자리.</param>
+record Poll(string[] Options, bool Multi = false, bool Closed = false, Dictionary<string, int[]>? Votes = null);
 
 /// <summary>한 사람이 어디까지 읽었나. Floor 이하는 모두 읽은 것으로 침(처음 본 때나 이 기능이 생기기 전의 글).</summary>
 sealed class Reading
@@ -91,7 +94,7 @@ sealed class Board
                 mine.Read.Add(n);
                 SaveReads();
             }
-            return Full(post, Names());
+            return Full(post, Names(), me);
         }
     }
 
@@ -129,15 +132,27 @@ sealed class Board
     {
         fresh,
         p.N, p.From, name = names.GetValueOrDefault(p.From, p.Name), p.At, p.Title, text = p.Text.Length > 160 ? p.Text[..(char.IsHighSurrogate(p.Text[159]) ? 159 : 160)] : p.Text,
-        p.Pinned, files = p.Files?.Length ?? 0, picture = p.Files?.FirstOrDefault(f => Pictures.Contains(Path.GetExtension(f.Name).ToLowerInvariant()) && f.Size < 40_000_000)?.Id, comments = p.Comments?.Length ?? 0,
+        p.Pinned, poll = p.Poll is not null, files = p.Files?.Length ?? 0, picture = p.Files?.FirstOrDefault(f => Pictures.Contains(Path.GetExtension(f.Name).ToLowerInvariant()) && f.Size < 40_000_000)?.Id, comments = p.Comments?.Length ?? 0,
     };
     static readonly string[] Pictures = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic"];
 
-    static object Full(News p, Dictionary<string, string> names) => new
+    static object Full(News p, Dictionary<string, string> names, string me) => new
     {
-        p.N, p.From, name = names.GetValueOrDefault(p.From, p.Name), p.At, p.Title, p.Text, p.Pinned, p.Edited, files = p.Files ?? [],
+        p.N, p.From, name = names.GetValueOrDefault(p.From, p.Name), p.At, p.Title, p.Text, p.Pinned, p.Edited, files = p.Files ?? [], poll = Ballot(p.Poll, names, me),
         comments = (p.Comments ?? []).Select(c => new { c.N, c.From, name = names.GetValueOrDefault(c.From, c.Name), c.At, c.Text, c.Edited }),
     };
+
+    /// <summary>투표를 화면에 보이는 꼴로. 내보낸 사람의 표는 세지 않음.</summary>
+    static object? Ballot(Poll? poll, Dictionary<string, string> names, string me)
+    {
+        if (poll is null) return null;
+        var votes = (poll.Votes ?? []).Where(v => names.ContainsKey(v.Key)).ToList();
+        return new
+        {
+            options = poll.Options.Select((text, i) => new { text, voters = votes.Where(v => v.Value.Contains(i)).Select(v => names[v.Key]).ToList() }),
+            poll.Multi, poll.Closed, people = votes.Count, mine = poll.Votes?.GetValueOrDefault(me) ?? [],
+        };
+    }
 
     News Find(long n) => all.TryGetValue(n, out var post) && !post.Deleted ? post : throw Refused.Missing("지웠거나 없는 소식입니다.");
 
@@ -169,20 +184,64 @@ sealed class Board
     }
 
     /// <param name="fresh">새로 올렸으면 true. 같은 표로 다시 올린 것이면 false라서 다시 알리지 않음.</param>
-    public long Add(Member me, string? title, string? text, string[]? attached, bool pinned, string? key, out bool fresh)
+    public long Add(Member me, string? title, string? text, string[]? attached, bool pinned, string? key, out bool fresh, string[]? options = null, bool multi = false)
     {
         fresh = false;
         var (named, said) = (Titled(title), Said(text, Most, "글은"));
+        var poll = options is null ? null : new Poll(Choices(options), multi);
         if (pinned) Leads(me);
         if (key is { Length: > 64 }) throw new Refused("잘못된 요청입니다.");
         lock (gate)
         {
             if (key is not null && all.Values.Reverse().Take(200).FirstOrDefault(p => p.From == me.Id && p.Key == key) is { } same) return same.N;
-            var post = Save(new(last + 1, me.Id, me.Name, DateTimeOffset.UtcNow, named, said, Bound(me, attached, []), Pinned: pinned, Key: key));
+            var post = Save(new(last + 1, me.Id, me.Name, DateTimeOffset.UtcNow, named, said, Bound(me, attached, []), Pinned: pinned, Key: key, Poll: poll));
             last = post.N;
             Settle(post);
             fresh = true;
             return post.N;
+        }
+    }
+
+    // ── 투표 ──
+
+    const int MostChoices = 10;
+
+    static string[] Choices(string[] options)
+    {
+        var clean = options.Select(o => (o ?? "").Normalize().Trim()).Where(o => o.Length > 0).ToArray();
+        if (clean.Length < 2) throw new Refused("투표에는 고를 것이 둘 이상 있어야 합니다.");
+        if (clean.Length > MostChoices) throw new Refused($"고를 것은 {MostChoices}개까지 둘 수 있습니다.");
+        if (clean.Any(o => o.Length > 80 || o.Any(char.IsControl))) throw new Refused("고를 것은 하나에 80자까지 적을 수 있습니다.");
+        if (clean.Distinct().Count() != clean.Length) throw new Refused("같은 것을 두 번 적었습니다.");
+        return clean;
+    }
+
+    /// <param name="choices">비우면 낸 표를 거둠.</param>
+    public void Vote(Member me, long n, int[]? choices)
+    {
+        lock (gate)
+        {
+            var post = Find(n);
+            var poll = post.Poll ?? throw Refused.Missing("투표가 없는 글입니다.");
+            if (poll.Closed) throw Refused.Clash("끝난 투표입니다.");
+            var picked = (choices ?? []).Distinct().Order().ToArray();
+            if (picked.Any(i => i < 0 || i >= poll.Options.Length)) throw new Refused("없는 것을 골랐습니다.");
+            if (!poll.Multi && picked.Length > 1) throw new Refused("하나만 고를 수 있습니다.");
+            var votes = new Dictionary<string, int[]>(poll.Votes ?? []);
+            if (picked.Length == 0) votes.Remove(me.Id); else votes[me.Id] = picked;
+            Save(post with { Poll = poll with { Votes = votes } });
+        }
+    }
+
+    /// <summary>쓴 사람이나 주인이 투표를 끝내거나 다시 엶.</summary>
+    public void Close(Member me, long n, bool closed)
+    {
+        lock (gate)
+        {
+            var post = Find(n);
+            var poll = post.Poll ?? throw Refused.Missing("투표가 없는 글입니다.");
+            if (!me.Owner) Own(me, post.From);
+            Save(post with { Poll = poll with { Closed = closed } });
         }
     }
 

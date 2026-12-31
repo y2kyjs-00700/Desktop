@@ -135,6 +135,37 @@ test('안 읽은 소식을 사람마다 세고, 열면 읽은 것이 되고, 껐
   assert.deepEqual([await fresh(late), (await list(late)).posts.find(p => p.n === n).fresh], [1, false]);
 });
 
+test('투표: 하나만 또는 여럿 고르고, 다시 누르면 거두고, 끝나면 못 고름', async () => {
+  for (const bad of [[], ['하나'], ['같음', '같음'], Array.from({ length: 11 }, (_, i) => `${i}`), ['가', 'x'.repeat(81)]])
+    await ann.fails(400, 'POST', '/api/board', { title: '잘못된 투표', poll: bad });
+  const n = await write(ann, '토요일 몇 시?', { poll: [' 10시 ', '11시', '', '12시'] });
+  assert.equal((await list(bob)).posts.find(p => p.n === n).poll, true);
+  const poll = async who => (await read(who, n)).poll, vote = (who, choices) => who.ok('PUT', `/api/board/${n}/vote`, { choices });
+  assert.deepEqual((await poll(bob)).options.map(o => o.text), ['10시', '11시', '12시']); // 빈 칸은 빼고 앞뒤 빈칸은 지움
+  await vote(bob, [1]); await vote(owner, [1]); await vote(ann, [0]);
+  await bob.fails(400, 'PUT', `/api/board/${n}/vote`, { choices: [0, 2] }); // 하나만
+  await bob.fails(400, 'PUT', `/api/board/${n}/vote`, { choices: [3] }); // 없는 것
+  let got = await poll(bob);
+  assert.deepEqual([got.options.map(o => o.voters), got.people, got.mine, got.multi], [[['안나'], ['보람', '주인'], []], 3, [1], false]);
+  await vote(bob, [2]); // 다른 것을 고르면 옮겨 감
+  await vote(owner, []); // 비우면 거둠
+  got = await poll(ann);
+  assert.deepEqual([got.options.map(o => o.voters.length), got.people, got.mine], [[1, 0, 1], 2, [0]]);
+  await bob.fails(403, 'PUT', `/api/board/${n}/poll`, { yes: true }); // 쓴 사람과 주인만 끝냄
+  await ann.ok('PUT', `/api/board/${n}/poll`, { yes: true });
+  await bob.fails(409, 'PUT', `/api/board/${n}/vote`, { choices: [0] });
+  assert.equal((await poll(bob)).closed, true);
+  await owner.ok('PUT', `/api/board/${n}/poll`, { yes: false });
+  await vote(bob, [0]);
+  await ann.ok('PATCH', `/api/board/${n}`, { title: '토요일 몇 시? (고침)', text: '' }); // 고쳐도 표는 남음
+  assert.deepEqual((await poll(bob)).options.map(o => o.voters.length), [2, 0, 0]);
+
+  const many = await write(bob, '먹을 것', { poll: ['고기', '회', '국수'], multi: true });
+  await ann.ok('PUT', `/api/board/${many}/vote`, { choices: [2, 0, 0] });
+  assert.deepEqual((await read(ann, many)).poll.mine, [0, 2]);
+  await bob.fails(404, 'PUT', `/api/board/${await write(bob, '투표 없음')}/vote`, { choices: [0] });
+});
+
 test('껐다 켜도 남고, 깨진 글 하나가 나머지를 막지 않음', async () => {
   const id = await upload(ann, '남는 파일.txt'), n = await write(ann, '남는 글', { files: [id] }), loose = await upload(ann, '붙이지 않은 것.txt');
   await ann.ok('POST', `/api/board/${n}/comments`, { text: '남는 댓글' });
@@ -199,4 +230,23 @@ test('두 글을 잇달아 누르면 늦게 온 앞의 글이 뒤의 글을 덮�
   // 새로 받는 일이 방금 누른 글을 되돌리지도 않음
   await page.run(`newsAt = ${slow}; const again = newsAgain(); await new Promise(done => setTimeout(done, 200)); await openNews(${fast}); await again;`);
   assert.equal(await page.run("return document.querySelector('#news-body h2').textContent"), '빠른 글');
+});
+
+test('화면에서 투표를 붙여 올리고, 다른 사람이 누르면 바로 셈', { skip }, async () => {
+  const mine = await chrome.page(here, ann.cookie), theirs = await chrome.page(here, bob.cookie);
+  await mine.run("show('board'); $('news-new').click();");
+  await mine.until("document.querySelector('.news-write')", '글쓰기');
+  await mine.run(`const t = document.querySelector('.news-write input[aria-label=제목]'); t.value = '화면 투표'; t.dispatchEvent(new Event('input'));
+    [...document.querySelectorAll('.news-write .news-tools button')].find(b => b.textContent.trim().endsWith('투표')).click();
+    [...document.querySelectorAll('.news-write .news-poll-edit .text')].find(b => b.textContent.includes('더하기')).click();
+    document.querySelectorAll('.news-write .choices input').forEach((c, i) => { c.value = ['가', '나', '다'][i]; c.dispatchEvent(new Event('input')); });
+    document.querySelector('.news-write .main').click();`);
+  await mine.until("document.querySelector('#news-body h2')?.textContent === '화면 투표' && document.querySelectorAll('.news-poll .pick').length === 3", '투표가 붙은 글');
+  await theirs.run("show('board');");
+  await theirs.until("[...document.querySelectorAll('.news-row')].some(r => r.textContent.includes('화면 투표'))", '다른 화면');
+  await theirs.run("[...document.querySelectorAll('.news-row')].find(r => r.textContent.includes('화면 투표')).click();");
+  await theirs.until("document.querySelectorAll('.news-poll .pick').length === 3", '투표 칸');
+  await theirs.run("document.querySelectorAll('.news-poll .pick')[1].click();");
+  await theirs.until("document.querySelectorAll('.news-poll .pick')[1].classList.contains('on')", '내가 고른 것');
+  await mine.until("document.querySelectorAll('.news-poll .pick b')[1]?.textContent === '1' && document.querySelector('.news-poll .who')?.textContent === '보람'", '바로 셈');
 });
