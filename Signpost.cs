@@ -14,6 +14,7 @@ namespace Moa;
 sealed class Signpost : IDisposable
 {
     const int Kind = 31878; // 같은 사람이 다시 적으면 앞의 것을 갈아 끼우는 번호대(30000~39999)
+    /// <summary>주소가 그대로여도 이만큼 지나면 다시 적음. 게시판이 오래된 것을 지울 수 있음.</summary>
     static readonly TimeSpan Fresh = TimeSpan.FromHours(12);
 
     /// <summary>시험할 때는 진짜 알림판에 적지 않음.</summary>

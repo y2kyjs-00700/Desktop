@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes, webcrypto } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { request } from 'node:http';
+import { createServer, request } from 'node:http';
 import { join } from 'node:path';
 import { Script } from 'node:vm';
 import { Person, base, board, cloud, codeIn, data, dll, env, f, folder, freePort, here, macAgent, outside, port, relayPort, running, sleep, start, startApp, stop, until } from './kit.mjs';
@@ -803,10 +803,29 @@ test('껐다 켜도 대화와 로그인이 남고, 꺼진 동안 중계가 알�
   assert.equal((await again.ok('GET', '/api/state')).me.name, '주인');
 });
 
-test('중계가 껐다 켜져도 다시 붙음', async () => {
-  await stop(relay);
+test('중계가 껐다 켜져도 다시 붙고, 끊긴 까닭을 맞게 알려 줌', async () => {
+  const from = app.output.length, gone = new Promise(done => relay.on('exit', done));
+  relay.kill('SIGKILL'); // 인사 없이 끊김
+  await gone;
+  await until(() => app.output.slice(from).includes('다시 시도합니다'), '끊긴 것을 앎');
+  assert.match(app.output.slice(from), /중계 서버에 닿지 않습니다/);
+  assert.doesNotMatch(app.output.slice(from), /제대로 답하지/); // 서버가 답을 잘못한 것이 아님
   await start(['relay', '--port', relayPort], /중계가/);
   await until(async () => (await friend.call('GET', '/api/state')).status === 200, '중계 다시 연결');
+});
+
+test('중계 서버가 이상하게 답하거나 열쇠가 다르면 그 까닭을 알려 줌', async () => {
+  const broken = createServer((_, answer) => answer.writeHead(500).end());
+  broken.on('upgrade', (_, line) => line.end('HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'));
+  await new Promise(done => broken.listen(0, 'localhost', done));
+  const why = async () => (await owner.ok('GET', '/api/state')).road.problem ?? '';
+  await owner.ok('PUT', '/api/relay', { url: `http://localhost:${broken.address().port}`, key: env.MOA_RELAY_KEY });
+  await until(async () => (await why()).includes('제대로 답하지 않습니다'), '이상한 답');
+  await owner.ok('PUT', '/api/relay', { url: outside, key: 'x'.repeat(32) });
+  await until(async () => (await why()).includes('열쇠가 중계 서버의 것과 다릅니다'), '다른 열쇠');
+  await owner.ok('PUT', '/api/relay', { url: outside, key: env.MOA_RELAY_KEY });
+  await until(async () => (await friend.call('GET', '/api/state')).status === 200, '제자리로');
+  broken.close();
 });
 
 test('내보내면 바로 끊기고 다시 못 들어옴', async () => {

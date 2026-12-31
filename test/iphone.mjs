@@ -136,6 +136,31 @@ test('들어오려는 사람이 있으면 주인의 아이폰이 울림', async 
   assert.equal(heard(mine)[0].title, '민수 님이 들어오려고 합니다');
 });
 
+test('새 소식과 공지, 내 글의 댓글이 닫아 둔 아이폰에 가고, 누르면 그 글이 열림', async () => {
+  const hers = newPhone('news-owner'), his = newPhone('news-guest');
+  await hang(owner, hers); await hang(guest, his);
+  const { n } = await owner.ok('POST', '/api/board', { title: '토요일 모임', text: '열 시에 만나요', key: 'k1' });
+  await until(() => heard(his).length === 1, '새 소식');
+  assert.deepEqual([heard(his)[0].title, heard(his)[0].body, heard(his)[0].navigate], ['새 소식 · 지선', '토요일 모임', `https://old.trycloudflare.com/#room=board:${n}`]);
+  assert.equal(heard(hers).length, 0); // 쓴 사람에게는 안 감
+  await owner.ok('POST', '/api/board', { title: '토요일 모임', text: '열 시에 만나요', key: 'k1' }); // 대답이 끊겨 다시 올림
+  await sleep(300);
+  assert.equal(heard(his).length, 1);
+
+  await guest.ok('POST', `/api/board/${n}/comments`, { text: '갈게요' });
+  await until(() => heard(hers).length === 1, '내 글의 댓글');
+  assert.deepEqual([heard(hers)[0].title, heard(hers)[0].body], ['민수 · 댓글', '토요일 모임: 갈게요']);
+  await owner.ok('POST', `/api/board/${n}/comments`, { text: '좋아요' }); // 먼저 댓글 단 사람에게도 감
+  await until(() => heard(his).length === 2, '댓글 단 사람');
+  assert.equal(heard(his)[1].body, '토요일 모임: 좋아요');
+
+  await owner.ok('PUT', `/api/board/${n}/pin`, { yes: true });
+  await until(() => heard(his).length === 3, '공지');
+  assert.equal(heard(his)[2].title, '공지 · 지선');
+  await owner.ok('PUT', `/api/board/${n}/pin`, { yes: true }); await sleep(300); // 이미 공지면 다시 안 울림
+  assert.equal(heard(his).length, 3);
+});
+
 test('홈 화면의 앱은 제 표로 들어오고, 주소가 바뀌어도 그 표로 씀', async () => {
   const pass = randomBytes(24).toString('hex'), old = 'https://old.trycloudflare.com', app = new Person(outside);
   await guest.ok('POST', '/api/device', { pass }); await guest.ok('POST', '/api/device', { pass });

@@ -42,12 +42,12 @@ static class Relay
         };
         using var client = new HttpMessageInvoker(handler);
 
-        app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20), KeepAliveTimeout = TimeSpan.FromSeconds(20) });
+        app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = Hub.Poke, KeepAliveTimeout = Hub.Poke });
         app.Map("/_moa/connect", async (HttpContext c) =>
         {
-            if (!Trusted(c)) { c.Response.StatusCode = 403; return; }
+            if (!Trusted(c)) { c.Response.StatusCode = StatusCodes.Status403Forbidden; return; }
             var mac = c.Request.Headers["X-Moa-Mac"].ToString();
-            if (line.TakenBy(mac)) { c.Response.StatusCode = 409; return; }
+            if (line.TakenBy(mac)) { c.Response.StatusCode = StatusCodes.Status409Conflict; return; }
             using var socket = await c.WebSockets.AcceptWebSocketAsync();
             Console.WriteLine("Mac이 연결됨");
             await line.Hold(socket, mac, stopping);
@@ -55,7 +55,7 @@ static class Relay
         });
         app.Map("/_moa/data/{id}", async (string id, HttpContext c) =>
         {
-            if (!Trusted(c)) { c.Response.StatusCode = 403; return; }
+            if (!Trusted(c)) { c.Response.StatusCode = StatusCodes.Status403Forbidden; return; }
             await line.Arrive(id, c, stopping);
         });
         app.Map("/{**path}", async (HttpContext c) =>
@@ -82,7 +82,7 @@ static class Relay
     static Task Away(HttpContext c)
     {
         const string Why = "모아가 켜진 Mac과 연결되어 있지 않습니다. 잠시 뒤에 다시 열어 주세요.";
-        c.Response.StatusCode = 503;
+        c.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
         if (c.Request.Path.StartsWithSegments("/api")) return c.Response.WriteAsJsonAsync(new { error = Why });
         c.Response.ContentType = "text/plain; charset=utf-8";
         return c.Response.WriteAsync(Why);
@@ -189,7 +189,7 @@ sealed class Line
             await sending.WaitAsync(stop);
             try { await socket.SendAsync(Encoding.ASCII.GetBytes(id), WebSocketMessageType.Text, true, stop); }
             finally { sending.Release(); }
-            return await arrived.Task.WaitAsync(TimeSpan.FromSeconds(10), stop);
+            return await arrived.Task.WaitAsync(TimeSpan.FromSeconds(10), stop); // 맥이 불러도 안 오면 끊긴 것. 여는 쪽의 15초(ConnectTimeout)보다 짧아야 까닭을 말해 줄 수 있음
         }
         catch (Exception e)
         {
@@ -204,7 +204,7 @@ sealed class Line
 
     public async Task Arrive(string id, HttpContext c, CancellationToken stop)
     {
-        if (!waiting.TryRemove(id, out var arrived)) { c.Response.StatusCode = 404; return; }
+        if (!waiting.TryRemove(id, out var arrived)) { c.Response.StatusCode = StatusCodes.Status404NotFound; return; }
         using var socket = await c.WebSockets.AcceptWebSocketAsync();
         var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var stream = new Tunnel(WebSocketStream.Create(socket, WebSocketMessageType.Binary, TimeSpan.FromSeconds(5)), closed);

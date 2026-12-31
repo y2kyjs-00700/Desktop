@@ -1,3 +1,4 @@
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -8,9 +9,22 @@ using System.Text.Json.Serialization;
 namespace Moa;
 
 /// <summary>사용자에게 그대로 보여 줄 수 있는 거절.</summary>
-sealed class Refused(int status, string message) : Exception(message)
+sealed class Refused(HttpStatusCode status, string message) : Exception(message)
 {
-    public int Status => status;
+    /// <summary>적은 것이나 고른 것이 맞지 않음. 화면은 글만 보여 줌.</summary>
+    public Refused(string message) : this(HttpStatusCode.BadRequest, message) { }
+
+    // 아래 넷은 화면이 글을 보여 주는 것 말고 다른 일도 하므로 나눔.
+    /// <summary>누구인지 모름. 화면이 들어오는 문으로 감.</summary>
+    public static Refused Stranger(string message) => new(HttpStatusCode.Unauthorized, message);
+    /// <summary>누구인지는 알지만 할 수 없는 일. 다시 해도 같음.</summary>
+    public static Refused NotAllowed(string message) => new(HttpStatusCode.Forbidden, message);
+    /// <summary>그사이 지워졌거나 볼 수 없음. 화면이 보고 있던 것을 닫음.</summary>
+    public static Refused Missing(string message) => new(HttpStatusCode.NotFound, message);
+    /// <summary>그사이 다른 사람이 바꿨거나 같은 것이 이미 있음. 화면이 새로 받아 다시 묻게 함.</summary>
+    public static Refused Clash(string message) => new(HttpStatusCode.Conflict, message);
+
+    public int Status => (int)status;
 }
 
 sealed class Member
@@ -171,7 +185,7 @@ sealed class Store : IDisposable
     {
         var clean = (name ?? "").Normalize().Trim();
         if (clean.Length == 0 || clean.Length > limit || clean.Any(char.IsControl))
-            throw new Refused(400, $"이름은 1~{limit}자로 적어 주세요.");
+            throw new Refused($"이름은 1~{limit}자로 적어 주세요.");
         return clean;
     }
 
@@ -180,13 +194,13 @@ sealed class Store : IDisposable
         var clean = (email ?? "").Normalize().Trim().ToLowerInvariant();
         var at = clean.IndexOf('@');
         return clean.Length <= 254 && at > 0 && at == clean.LastIndexOf('@') && clean.LastIndexOf('.') > at + 1 && !clean.EndsWith('.') && !clean.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c is ',' or ';' or '<' or '>' or '"')
-            ? clean : throw new Refused(400, "이메일을 다시 확인해 주세요. 예: hong@example.com");
+            ? clean : throw new Refused("이메일을 다시 확인해 주세요. 예: hong@example.com");
     }
 
     string FreeMail(string? email, string? self)
     {
         var clean = Mail(email);
-        return state.Members.Exists(m => m.Id != self && m.Email == clean) ? throw new Refused(409, "이미 들어와 있는 이메일입니다. 그 이메일로 다시 들어오려면 모아 주소를 열고 이메일로 들어가기를 해 주세요.") : clean;
+        return state.Members.Exists(m => m.Id != self && m.Email == clean) ? throw Refused.Clash("이미 들어와 있는 이메일입니다. 그 이메일로 다시 들어오려면 모아 주소를 열고 이메일로 들어가기를 해 주세요.") : clean;
     }
 
     // ── 들어오기 ──
@@ -196,12 +210,12 @@ sealed class Store : IDisposable
     {
         lock (gate)
         {
-            if (member is not null && !Here(member)) throw new Refused(404, "없는 사람입니다.");
+            if (member is not null && !Here(member)) throw Refused.Missing("없는 사람입니다.");
             if (email is not null)
             {
                 email = Mail(email);
                 var known = state.Members.Find(m => m.Email == email);
-                if (member is not null && known?.Id != member) throw new Refused(409, "그사이 그 이메일을 쓰는 사람이 바뀌었습니다. 사람 화면에서 확인한 다음 다시 해 주세요.");
+                if (member is not null && known?.Id != member) throw Refused.Clash("그사이 그 이메일을 쓰는 사람이 바뀌었습니다. 사람 화면에서 확인한 다음 다시 해 주세요.");
                 if (known is not null) (member, email) = (known.Id, null);
             }
             var code = Secret();
@@ -241,7 +255,7 @@ sealed class Store : IDisposable
     {
         lock (gate)
         {
-            if (state.Invites.RemoveAll(i => !i.Owner && i.Hash[..12] == id) == 0) throw new Refused(404, "이미 쓰였거나 없는 초대입니다.");
+            if (state.Invites.RemoveAll(i => !i.Owner && i.Hash[..12] == id) == 0) throw Refused.Missing("이미 쓰였거나 없는 초대입니다.");
             Save();
         }
     }
@@ -253,7 +267,7 @@ sealed class Store : IDisposable
         {
             var hash = Hash(code ?? "");
             var invite = state.Invites.Find(i => i.Hash == hash && i.Until > DateTimeOffset.UtcNow)
-                ?? throw new Refused(403, "이미 썼거나 시간이 지난 초대입니다. 새 초대 주소를 받아 주세요.");
+                ?? throw Refused.NotAllowed("이미 썼거나 시간이 지난 초대입니다. 새 초대 주소를 받아 주세요.");
             var member = state.Members.Find(m => invite.Owner ? m.Owner : m.Id == invite.Member);
             var fresh = member is null;
             if (member is null)
@@ -281,7 +295,7 @@ sealed class Store : IDisposable
     {
         var clean = Clean(name, 30);
         return state.Members.Exists(m => m.Id != self && m.Name.Equals(clean, StringComparison.OrdinalIgnoreCase))
-            ? throw new Refused(409, "이미 쓰는 이름입니다. 다른 이름을 적어 주세요.") : clean;
+            ? throw Refused.Clash("이미 쓰는 이름입니다. 다른 이름을 적어 주세요.") : clean;
     }
 
     /// <summary>들어와 있는 사람과 그 기기의 로그인.</summary>
@@ -297,7 +311,7 @@ sealed class Store : IDisposable
     /// <summary>홈 화면에 담을 앱의 자리를 미리 만듦. 같은 표로 다시 부르면 그대로 둠.</summary>
     public void NewDevice(Member me, string? pass)
     {
-        if (pass is not { Length: >= 32 and <= 200 }) throw new Refused(400, "잘못된 요청입니다.");
+        if (pass is not { Length: >= 32 and <= 200 }) throw new Refused("잘못된 요청입니다.");
         lock (gate)
         {
             var kept = Hash(pass);
@@ -358,7 +372,7 @@ sealed class Store : IDisposable
     /// <summary>이 기기가 새 주소에서 낼 표를 적어 둠.</summary>
     public void Pass(string login, string? pass)
     {
-        if (pass is not { Length: >= 32 and <= 200 }) throw new Refused(400, "잘못된 요청입니다.");
+        if (pass is not { Length: >= 32 and <= 200 }) throw new Refused("잘못된 요청입니다.");
         lock (gate)
         {
             var kept = Hash(pass);
@@ -377,7 +391,7 @@ sealed class Store : IDisposable
         lock (gate)
         {
             var kept = Hash(pass ?? "");
-            var before = state.Sessions.Find(s => s.Pass == kept) ?? throw new Refused(401, "이 기기의 로그인이 풀렸습니다.");
+            var before = state.Sessions.Find(s => s.Pass == kept) ?? throw Refused.Stranger("이 기기의 로그인이 풀렸습니다.");
             var token = Secret();
             state.Sessions.RemoveAll(s => s.Pass == kept);
             state.Sessions.Add(before with { Hash = Hash(token) });
@@ -433,8 +447,8 @@ sealed class Store : IDisposable
     {
         lock (gate)
         {
-            var member = state.Members.Find(m => m.Id == id) ?? throw new Refused(404, "없는 사람입니다.");
-            if (member.Owner) throw new Refused(400, "주인은 내보낼 수 없습니다.");
+            var member = state.Members.Find(m => m.Id == id) ?? throw Refused.Missing("없는 사람입니다.");
+            if (member.Owner) throw new Refused("주인은 내보낼 수 없습니다.");
             state.Members.Remove(member);
             state.Sessions.RemoveAll(s => s.Member == id);
             state.Invites.RemoveAll(i => i.Member == id);
@@ -461,7 +475,7 @@ sealed class Store : IDisposable
 
     /// <summary>볼 수 없는 방은 없는 방과 똑같이 답함.</summary>
     Room Mine(Member me, string id) =>
-        state.Rooms.Find(r => r.Id == id && Sees(r, me.Id)) ?? throw new Refused(404, "없는 대화방입니다.");
+        state.Rooms.Find(r => r.Id == id && Sees(r, me.Id)) ?? throw Refused.Missing("없는 대화방입니다.");
 
     /// <summary>이 사람이 지금 볼 수 있는 방이면 그 방.</summary>
     public Room? RoomFor(string member, string? id)
@@ -477,7 +491,7 @@ sealed class Store : IDisposable
     string[] Known(IEnumerable<string>? members, Member me)
     {
         string[] all = [me.Id, .. (members ?? []).Where(id => id != me.Id).Distinct()];
-        return all.All(id => state.Members.Exists(m => m.Id == id)) ? all : throw new Refused(404, "없는 사람입니다.");
+        return all.All(id => state.Members.Exists(m => m.Id == id)) ? all : throw Refused.Missing("없는 사람입니다.");
     }
 
     /// <summary>둘만의 대화는 이미 있으면 그것을 돌려줌.</summary>
@@ -488,7 +502,7 @@ sealed class Store : IDisposable
             string[]? who = members is null ? null : Known(members, me);
             if (direct)
             {
-                if (who is not { Length: 2 }) throw new Refused(400, "대화할 사람을 한 명 골라 주세요.");
+                if (who is not { Length: 2 }) throw new Refused("대화할 사람을 한 명 골라 주세요.");
                 if (state.Rooms.Find(r => r.Direct && who.All(r.Members!.Contains)) is { } old) return old;
             }
             var room = new Room(Id(), direct ? "" : Clean(name, 40), who, direct);
@@ -503,8 +517,8 @@ sealed class Store : IDisposable
         lock (gate)
         {
             var room = Mine(me, id);
-            if (room.Direct) throw new Refused(400, "둘만의 대화는 바꿀 수 없습니다.");
-            if (room.Members is null && !me.Owner) throw new Refused(403, "모두의 방은 주인만 바꿀 수 있습니다.");
+            if (room.Direct) throw new Refused("둘만의 대화는 바꿀 수 없습니다.");
+            if (room.Members is null && !me.Owner) throw Refused.NotAllowed("모두의 방은 주인만 바꿀 수 있습니다.");
             var changed = room with
             {
                 Name = name is null ? room.Name : Clean(name, 40),
@@ -521,7 +535,7 @@ sealed class Store : IDisposable
         lock (gate)
         {
             var room = Mine(me, id);
-            if (room.Direct || room.Members is null) throw new Refused(400, "이 대화에서는 나갈 수 없습니다.");
+            if (room.Direct || room.Members is null) throw new Refused("이 대화에서는 나갈 수 없습니다.");
             var changed = room with { Members = [.. room.Members.Where(m => m != me.Id)] };
             state.Rooms[state.Rooms.IndexOf(room)] = changed;
             Save();
@@ -574,12 +588,12 @@ sealed class Store : IDisposable
     public View Post(Member me, string room, string? text, Media? file = null, long reply = 0, bool note = false)
     {
         var clean = (text ?? "").Normalize().Trim();
-        if (clean.Length == 0 && file is null) throw new Refused(400, "보낼 내용이 없습니다.");
-        if (clean.Length > 5000) throw new Refused(400, "한 번에 5,000자까지 보낼 수 있습니다.");
+        if (clean.Length == 0 && file is null) throw new Refused("보낼 내용이 없습니다.");
+        if (clean.Length > 5000) throw new Refused("한 번에 5,000자까지 보낼 수 있습니다.");
         lock (gate)
         {
             Mine(me, room);
-            if (reply != 0 && roomOf.GetValueOrDefault(reply) != room) throw new Refused(404, "답장할 메시지가 없습니다.");
+            if (reply != 0 && roomOf.GetValueOrDefault(reply) != room) throw Refused.Missing("답장할 메시지가 없습니다.");
             var message = new Message(last + 1, room, me.Id, me.Name, DateTimeOffset.UtcNow, clean, file, reply, Note: note);
             Disk.Append(messageFile, message);
             Keep(message);
@@ -597,7 +611,7 @@ sealed class Store : IDisposable
         lock (gate)
         {
             var message = Find(me, n);
-            if (message.Deleted || message.Note) throw new Refused(400, "지운 메시지는 바꿀 수 없습니다.");
+            if (message.Deleted || message.Note) throw new Refused("지운 메시지는 바꿀 수 없습니다.");
             var changed = change(message);
             Disk.Append(messageFile, changed);
             Keep(changed);
@@ -609,19 +623,19 @@ sealed class Store : IDisposable
     {
         if (roomOf.TryGetValue(n, out var room) && state.Rooms.Exists(r => r.Id == room && Sees(r, me.Id))
             && Talk(room).Find(m => m.N == n) is { } message) return message;
-        throw new Refused(404, "없는 메시지입니다.");
+        throw Refused.Missing("없는 메시지입니다.");
     }
 
     static void Own(Member me, Message message)
     {
-        if (message.From != me.Id) throw new Refused(403, "내가 보낸 메시지만 바꿀 수 있습니다.");
+        if (message.From != me.Id) throw Refused.NotAllowed("내가 보낸 메시지만 바꿀 수 있습니다.");
     }
 
     public View Edit(Member me, long n, string? text) => Change(me, n, message =>
     {
         Own(me, message);
         var clean = (text ?? "").Normalize().Trim();
-        if (clean.Length is 0 or > 5000) throw new Refused(400, "1자에서 5,000자까지 적을 수 있습니다.");
+        if (clean.Length is 0 or > 5000) throw new Refused("1자에서 5,000자까지 적을 수 있습니다.");
         return message with { Text = clean, Edited = true };
     });
 
@@ -642,7 +656,7 @@ sealed class Store : IDisposable
 
     public View React(Member me, long n, string? face) => Change(me, n, message =>
     {
-        if (face is not null && !Faces.Contains(face)) throw new Refused(400, "쓸 수 없는 공감입니다.");
+        if (face is not null && !Faces.Contains(face)) throw new Refused("쓸 수 없는 공감입니다.");
         var all = new Dictionary<string, string>(message.Reactions ?? []);
         if (face is null || all.GetValueOrDefault(me.Id) == face) all.Remove(me.Id);
         else all[me.Id] = face;
@@ -739,9 +753,9 @@ sealed class Store : IDisposable
     {
         lock (gate)
         {
-            var found = Find(me, n).Media ?? throw new Refused(404, "파일이 없는 메시지입니다.");
+            var found = Find(me, n).Media ?? throw Refused.Missing("파일이 없는 메시지입니다.");
             var path = Path.Combine(media, found.Id);
-            return File.Exists(path) ? (path, found.Name) : throw new Refused(404, "파일이 없어졌습니다.");
+            return File.Exists(path) ? (path, found.Name) : throw Refused.Missing("파일이 없어졌습니다.");
         }
     }
 }

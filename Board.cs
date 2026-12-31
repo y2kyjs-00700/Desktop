@@ -83,20 +83,20 @@ sealed class Board
         comments = (p.Comments ?? []).Select(c => new { c.N, c.From, name = names.GetValueOrDefault(c.From, c.Name), c.At, c.Text, c.Edited }),
     };
 
-    News Find(long n) => all.TryGetValue(n, out var post) && !post.Deleted ? post : throw new Refused(404, "지웠거나 없는 소식입니다.");
+    News Find(long n) => all.TryGetValue(n, out var post) && !post.Deleted ? post : throw Refused.Missing("지웠거나 없는 소식입니다.");
 
     // ── 쓰기 ──
 
     static string Said(string? text, int most, string what)
     {
         var clean = (text ?? "").Normalize().Trim();
-        return clean.Length <= most ? clean : throw new Refused(400, $"{what} {most:N0}자까지 적을 수 있습니다.");
+        return clean.Length <= most ? clean : throw new Refused($"{what} {most:N0}자까지 적을 수 있습니다.");
     }
 
     static string Titled(string? title)
     {
         var clean = Said(title, 100, "제목은");
-        return clean.Length > 0 && !clean.Any(char.IsControl) ? clean : throw new Refused(400, "제목을 적어 주세요.");
+        return clean.Length > 0 && !clean.Any(char.IsControl) ? clean : throw new Refused("제목을 적어 주세요.");
     }
 
     /// <summary>디스크에 적힌 다음에만 바뀐 것으로 침.</summary>
@@ -106,17 +106,26 @@ sealed class Board
         return all[post.N] = post;
     }
 
-    public long Add(Member me, string? title, string? text, string[]? attached, bool pinned, string? key)
+    /// <summary>알림을 보내려고 글을 그대로 꺼냄. 지운 글이면 없음.</summary>
+    public News? Post(long n)
     {
+        lock (gate) return all.TryGetValue(n, out var post) && !post.Deleted ? post : null;
+    }
+
+    /// <param name="fresh">새로 올렸으면 true. 같은 표로 다시 올린 것이면 false라서 다시 알리지 않음.</param>
+    public long Add(Member me, string? title, string? text, string[]? attached, bool pinned, string? key, out bool fresh)
+    {
+        fresh = false;
         var (named, said) = (Titled(title), Said(text, Most, "글은"));
         if (pinned) Leads(me);
-        if (key is { Length: > 64 }) throw new Refused(400, "잘못된 요청입니다.");
+        if (key is { Length: > 64 }) throw new Refused("잘못된 요청입니다.");
         lock (gate)
         {
             if (key is not null && all.Values.Reverse().Take(200).FirstOrDefault(p => p.From == me.Id && p.Key == key) is { } same) return same.N;
             var post = Save(new(last + 1, me.Id, me.Name, DateTimeOffset.UtcNow, named, said, Bound(me, attached, []), Pinned: pinned, Key: key));
             last = post.N;
             Settle(post);
+            fresh = true;
             return post.N;
         }
     }
@@ -146,22 +155,30 @@ sealed class Board
         }
     }
 
-    public void Pin(Member me, long n, bool yes)
+    /// <returns>공지가 아니던 글을 방금 공지로 올렸으면 true.</returns>
+    public bool Pin(Member me, long n, bool yes)
     {
         Leads(me);
-        lock (gate) Save(Find(n) with { Pinned = yes });
+        lock (gate)
+        {
+            var post = Find(n);
+            Save(post with { Pinned = yes });
+            return yes && !post.Pinned;
+        }
     }
 
-    public void Say(Member me, long n, string? text)
+    public Comment Say(Member me, long n, string? text)
     {
         var said = Said(text, 2000, "댓글은");
-        if (said.Length == 0) throw new Refused(400, "댓글을 적어 주세요.");
+        if (said.Length == 0) throw new Refused("댓글을 적어 주세요.");
         lock (gate)
         {
             var post = Find(n);
             var before = post.Comments ?? [];
-            if (before.Length >= MostComments) throw new Refused(400, "이 글에는 댓글을 더 달 수 없습니다.");
-            Save(post with { Comments = [.. before, new(before.Length == 0 ? 1 : before[^1].N + 1, me.Id, me.Name, DateTimeOffset.UtcNow, said)] });
+            if (before.Length >= MostComments) throw new Refused("이 글에는 댓글을 더 달 수 없습니다.");
+            Comment added = new(before.Length == 0 ? 1 : before[^1].N + 1, me.Id, me.Name, DateTimeOffset.UtcNow, said);
+            Save(post with { Comments = [.. before, added] });
+            return added;
         }
     }
 
@@ -169,11 +186,11 @@ sealed class Board
     public void Resay(Member me, long n, long comment, string? text)
     {
         var said = text is null ? null : Said(text, 2000, "댓글은");
-        if (said is "") throw new Refused(400, "댓글을 적어 주세요.");
+        if (said is "") throw new Refused("댓글을 적어 주세요.");
         lock (gate)
         {
             var post = Find(n);
-            var one = post.Comments?.FirstOrDefault(c => c.N == comment) ?? throw new Refused(404, "지웠거나 없는 댓글입니다.");
+            var one = post.Comments?.FirstOrDefault(c => c.N == comment) ?? throw Refused.Missing("지웠거나 없는 댓글입니다.");
             if (said is not null || !me.Owner) Own(me, one.From);
             Save(post with { Comments = said is null ? [.. post.Comments!.Where(c => c != one)] : [.. post.Comments!.Select(c => c == one ? c with { Text = said, Edited = true } : c)] });
         }
@@ -181,12 +198,12 @@ sealed class Board
 
     static void Own(Member me, string from)
     {
-        if (from != me.Id) throw new Refused(403, "내가 쓴 것만 바꿀 수 있습니다.");
+        if (from != me.Id) throw Refused.NotAllowed("내가 쓴 것만 바꿀 수 있습니다.");
     }
 
     static void Leads(Member me)
     {
-        if (!me.Owner) throw new Refused(403, "공지는 주인만 정할 수 있습니다.");
+        if (!me.Owner) throw Refused.NotAllowed("공지는 주인만 정할 수 있습니다.");
     }
 
     // ── 붙인 파일 ──
@@ -195,7 +212,7 @@ sealed class Board
     public Media Attach(Member me, string temp, string? name)
     {
         var clean = (name ?? "").Normalize().Trim().Replace('/', '_');
-        if (clean.Length is 0 or > 200 || clean.Any(char.IsControl)) throw new Refused(400, "파일 이름은 1~200자여야 합니다.");
+        if (clean.Length is 0 or > 200 || clean.Any(char.IsControl)) throw new Refused("파일 이름은 1~200자여야 합니다.");
         lock (gate)
         {
             foreach (var old in loose.Values.Where(l => l.At < DateTimeOffset.UtcNow.AddDays(-1)).ToList())
@@ -214,9 +231,9 @@ sealed class Board
     Media[]? Bound(Member me, string[]? ids, Media[] before)
     {
         if (ids is null or []) return null;
-        if (ids.Length > MostFiles) throw new Refused(400, $"파일은 {MostFiles}개까지 붙일 수 있습니다.");
+        if (ids.Length > MostFiles) throw new Refused($"파일은 {MostFiles}개까지 붙일 수 있습니다.");
         return [.. ids.Distinct().Select(id => before.FirstOrDefault(f => f.Id == id)
-            ?? (loose.TryGetValue(id, out var one) && one.Who == me.Id ? one.File : throw new Refused(409, "붙인 파일이 없어졌습니다. 다시 붙여 주세요.")))];
+            ?? (loose.TryGetValue(id, out var one) && one.Who == me.Id ? one.File : throw Refused.Clash("붙인 파일이 없어졌습니다. 다시 붙여 주세요.")))];
     }
 
     void Settle(News post)
@@ -235,9 +252,9 @@ sealed class Board
     {
         lock (gate)
         {
-            var found = all.Values.SelectMany(p => p.Files ?? []).FirstOrDefault(f => f.Id == id) ?? throw new Refused(404, "지웠거나 없는 파일입니다.");
+            var found = all.Values.SelectMany(p => p.Files ?? []).FirstOrDefault(f => f.Id == id) ?? throw Refused.Missing("지웠거나 없는 파일입니다.");
             var path = Path.Combine(files, found.Id);
-            return File.Exists(path) ? (path, found.Name) : throw new Refused(404, "파일이 없어졌습니다.");
+            return File.Exists(path) ? (path, found.Name) : throw Refused.Missing("파일이 없어졌습니다.");
         }
     }
 }

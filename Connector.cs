@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
@@ -15,8 +16,8 @@ record RelaySettings(string Url, string Key)
     {
         if (!Uri.TryCreate(address?.Trim(), UriKind.Absolute, out var url) || url.AbsolutePath != "/" || url.Query != ""
             || url.Scheme != "https" && url is not { Scheme: "http", IsLoopback: true })
-            throw new Refused(400, "중계 서버 주소는 https://주소 꼴이어야 합니다.");
-        return GoodKey(key?.Trim()) ? new(url.ToString(), key!.Trim()) : throw new Refused(400, "열쇠는 띄어쓰기 없이 24자 이상이어야 합니다.");
+            throw new Refused("중계 서버 주소는 https://주소 꼴이어야 합니다.");
+        return GoodKey(key?.Trim()) ? new(url.ToString(), key!.Trim()) : throw new Refused("열쇠는 띄어쓰기 없이 24자 이상이어야 합니다.");
     }
 }
 
@@ -97,8 +98,7 @@ sealed class Connector(Uri relay, string key, int port, Action changed)
         socket.Options.SetRequestHeader("Authorization", $"Bearer {key}");
         socket.Options.SetRequestHeader("X-Moa-Mac", Self);
         socket.Options.CollectHttpResponseDetails = true;
-        socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
-        socket.Options.KeepAliveTimeout = TimeSpan.FromSeconds(20);
+        socket.Options.KeepAliveInterval = socket.Options.KeepAliveTimeout = Hub.Poke;
         return socket;
     }
 
@@ -128,22 +128,24 @@ sealed class Connector(Uri relay, string key, int port, Action changed)
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             catch (Exception e) when (e is WebSocketException or OperationCanceledException)
             {
-                Problem = (int)control.HttpStatusCode switch
+                Problem = control.HttpStatusCode switch
                 {
-                    403 => "열쇠가 중계 서버의 것과 다릅니다.",
-                    409 => "다른 Mac이 이미 이 중계 서버에 연결되어 있습니다.",
-                    _ => "중계 서버에 닿지 않습니다. 주소와 인터넷 연결을 확인해 주세요.",
+                    HttpStatusCode.Forbidden => "열쇠가 중계 서버의 것과 다릅니다.",
+                    HttpStatusCode.Conflict => "다른 Mac이 이미 이 중계 서버에 연결되어 있습니다.",
+                    // 0: 답이 아예 없었음. 101: 이어져 있다가 끊김(연결이 되면 101이 그대로 남아 있음)
+                    0 or HttpStatusCode.SwitchingProtocols => "중계 서버에 닿지 않습니다. 주소와 인터넷 연결을 확인해 주세요.",
+                    _ => "중계 서버가 제대로 답하지 않습니다. 서버를 확인해 주세요.",
                 };
-                if (e.Message != told)
+                if (Problem != told)
                 {
-                    Console.Error.WriteLine($"중계 서버에 연결하지 못함, 계속 다시 시도합니다: {told = e.Message}");
+                    Console.Error.WriteLine($"중계 서버에 연결하지 못함, 계속 다시 시도합니다: {told = Problem}");
                     if (!Connected) changed();
                 }
             }
             Set(false);
             try { await Task.Delay(TimeSpan.FromSeconds(wait), stop); }
             catch (OperationCanceledException) { }
-            wait = Math.Min(wait * 2, 30);
+            wait = Math.Min(wait * 2, 30); // 서버를 껐다 켜는 동안 두드려 대지 않게 뜸해지되, 돌아온 것을 30초 안에는 앎
         }
     }
 

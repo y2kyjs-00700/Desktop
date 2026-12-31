@@ -86,7 +86,7 @@ static partial class App
 
         await using var guests = new Guests(options.Data, () => relay.Url ?? cloud.Url);
 
-        app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20), KeepAliveTimeout = TimeSpan.FromSeconds(20) });
+        app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = Hub.Poke, KeepAliveTimeout = Hub.Poke });
         app.Use(Dress);
         var tickets = new Tickets();
         app.Use((context, next) => Guard(context, next, store, tickets));
@@ -94,20 +94,20 @@ static partial class App
         MapPeople(app, options, hub, store, log, relay, cloud, keeper, post, voice, push, board);
         MapPhones(app, store, push, tickets);
         MapChat(app, hub, store, files, log, keeper, voice, push);
-        MapBoard(app, board, hub, store, files, keeper);
+        MapBoard(app, board, hub, store, files, keeper, push);
         MapFiles(app, store, files, log, links);
         MapLinks(app, links, hub, store, log, () => relay.Url ?? cloud.Url);
         MapPapers(app, papers, files, log);
 
         app.MapGet("/api/live", async (HttpContext c) =>
         {
-            if (!c.WebSockets.IsWebSocketRequest) throw new Refused(400, "웹소켓 주소입니다.");
+            if (!c.WebSockets.IsWebSocketRequest) throw new Refused("웹소켓 주소입니다.");
             var me = Me(c);
             using var socket = await c.WebSockets.AcceptWebSocketAsync();
             await hub.Serve(me.Id, Login(c), socket, () => store.Here(me.Id), (device, said) => { if (!hub.Looks(device, said) && !voice.Heard(device, me, said)) Typing(said, me, hub, store); }, voice.Carry, voice.Gone, stopping);
             if (!hub.Online(me.Id)) store.SeenNow(me.Id);
         });
-        app.Map("/api/{**rest}", IResult () => throw new Refused(404, "없는 주소입니다."));
+        app.Map("/api/{**rest}", IResult () => throw Refused.Missing("없는 주소입니다."));
 
         await app.StartAsync(stop);
         await guests.Start();
@@ -243,7 +243,7 @@ static partial class App
         app.MapPost("/api/invites", (string? member, string? email, HttpContext c) =>
         {
             Owner(c);
-            var road = (relay.Url ?? cloud.Url) ?? throw new Refused(409, "아직 클라우드에 이어지지 않았습니다. 이어진 다음 다시 눌러 주세요.");
+            var road = (relay.Url ?? cloud.Url) ?? throw Refused.Clash("아직 클라우드에 이어지지 않았습니다. 이어진 다음 다시 눌러 주세요.");
             // 이미 있는 사람의 이메일이면 새 사람이 아니라 그 사람으로 들어오게 됨. 주인이 알고서 member를 붙여 다시 물을 때만 만듦.
             if (email is not null && member is null && store.Holder(email) is { } holder) return Results.Json(new { taken = new { holder.Id, holder.Name } });
             var url = $"{road}#join={store.NewInvite(owner: false, TimeSpan.FromDays(email is null ? 1 : 7), member, email, new Uri(road).Authority)}";
@@ -270,7 +270,7 @@ static partial class App
         app.MapPut("/api/cloud", async (CloudBody body, HttpContext c) =>
         {
             Owner(c);
-            if (relay.Url is not null) throw new Refused(409, "지금은 내 서버로 이어져 있습니다. 그것부터 끊어 주세요.");
+            if (relay.Url is not null) throw Refused.Clash("지금은 내 서버로 이어져 있습니다. 그것부터 끊어 주세요.");
             if (body.On == (cloud.State != "off")) return Done();
             log.Add(Me(c), "cloud", body.On ? "on" : "");
             if (body.On) await cloud.Set(true);
@@ -322,7 +322,7 @@ static partial class App
             store.SetBell(Login(c), null);
             return Done();
         });
-        app.MapPost("/api/ticket", (HttpContext c) => new { ticket = tickets.New(Carried(c.Request) ?? throw new Refused(400, "잘못된 요청입니다.")) });
+        app.MapPost("/api/ticket", (HttpContext c) => new { ticket = tickets.New(Carried(c.Request) ?? throw new Refused("잘못된 요청입니다.")) });
     }
 
     /// <summary>웹소켓에는 머리글을 붙일 수 없어, 주소가 바뀐 아이폰 앱이 한 번 쓰는 표를 받아 붙음.</summary>
@@ -367,7 +367,7 @@ static partial class App
         catch (Exception e) when (e is JsonException or InvalidOperationException or KeyNotFoundException) { }
     }
 
-    static void MapBoard(WebApplication app, Board board, Hub hub, Store store, Files files, Keeper keeper)
+    static void MapBoard(WebApplication app, Board board, Hub hub, Store store, Files files, Keeper keeper, Push push)
     {
         object Changed(long n)
         {
@@ -378,7 +378,12 @@ static partial class App
 
         app.MapGet("/api/board", (long? before) => board.List(before ?? long.MaxValue));
         app.MapGet("/api/board/{n:long}", (long n) => board.One(n));
-        app.MapPost("/api/board", (NewsBody body, HttpContext c) => Changed(board.Add(Me(c), body.Title, body.Text, body.Files, body.Pinned, body.Key)));
+        app.MapPost("/api/board", (NewsBody body, HttpContext c) =>
+        {
+            var n = board.Add(Me(c), body.Title, body.Text, body.Files, body.Pinned, body.Key, out var fresh);
+            if (fresh && board.Post(n) is { } post) push.Posted(post, post.From);
+            return Changed(n);
+        });
         app.MapPatch("/api/board/{n:long}", (long n, NewsBody body, HttpContext c) =>
         {
             board.Edit(Me(c), n, body.Title, body.Text, body.Files);
@@ -391,13 +396,14 @@ static partial class App
         });
         app.MapPut("/api/board/{n:long}/pin", (long n, PinBody body, HttpContext c) =>
         {
-            board.Pin(Me(c), n, body.Yes);
+            if (board.Pin(Me(c), n, body.Yes) && board.Post(n) is { } post) push.Posted(post, Me(c).Id);
             return Changed(n);
         });
 
         app.MapPost("/api/board/{n:long}/comments", (long n, EditBody body, HttpContext c) =>
         {
-            board.Say(Me(c), n, body.Text);
+            var said = board.Say(Me(c), n, body.Text);
+            if (board.Post(n) is { } post) push.Commented(post, said);
             return Changed(n);
         });
         app.MapPatch("/api/board/{n:long}/comments/{comment:long}", (long n, long comment, EditBody body, HttpContext c) =>
@@ -581,7 +587,7 @@ static partial class App
             Give(c, version is null ? files.Existing(path) : files.OldFile(path, version), Path.GetFileName(path.Normalize()), show == true));
         app.MapGet("/api/zip", async (string[] path, HttpContext c) =>
         {
-            if (path.Length is 0 or > 500) throw new Refused(400, "받을 것을 골라 주세요.");
+            if (path.Length is 0 or > 500) throw new Refused("받을 것을 골라 주세요.");
             foreach (var one in path) files.Any(one);
             var name = path.Length == 1 ? Path.GetFileName(path[0].Normalize()) : "모아 파일";
             c.Response.ContentType = "application/zip";
@@ -611,11 +617,11 @@ static partial class App
 
     static void Owner(HttpContext c)
     {
-        if (!Me(c).Owner) throw new Refused(403, "주인만 할 수 있습니다.");
+        if (!Me(c).Owner) throw Refused.NotAllowed("주인만 할 수 있습니다.");
     }
 
     /// <summary>큰 파일을 올리는 사이에 내보내졌으면 받아 둔 것을 버림.</summary>
-    static Member Still(HttpContext c, Store store) => store.Here(Me(c).Id) ? Me(c) : throw new Refused(401, "초대 주소로 들어와 주세요.");
+    static Member Still(HttpContext c, Store store) => store.Here(Me(c).Id) ? Me(c) : throw Refused.Stranger("초대 주소로 들어와 주세요.");
 
     static void Remember(HttpContext c, string token) => c.Response.Cookies.Append(Cookie, token, new()
     {
@@ -649,19 +655,19 @@ static partial class App
                 c.Response.Headers.AccessControlAllowMethods = "GET, POST, PUT, PATCH, DELETE";
                 c.Response.Headers.AccessControlAllowHeaders = "Authorization, Content-Type, Range";
                 c.Response.Headers.AccessControlMaxAge = "7200";
-                c.Response.StatusCode = 204;
+                c.Response.StatusCode = StatusCodes.Status204NoContent;
                 return;
             }
         }
         if (Devices.Guarded(c.Request.Path) && !Devices.Fits(c.Request)) { await Devices.Refuse(c); return; }
         try
         {
-            if (c.WebSockets.IsWebSocketRequest && c.Request.Query["ticket"].ToString() is { Length: > 0 } ticket) pass = tickets.Take(ticket) ?? throw new Refused(401, "초대 주소로 들어와 주세요.");
-            var who = pass is null ? store.Who(c.Request.Cookies[Cookie]) : store.Carries(pass) ?? throw new Refused(401, "이 아이폰의 로그인이 풀렸습니다.");
+            if (c.WebSockets.IsWebSocketRequest && c.Request.Query["ticket"].ToString() is { Length: > 0 } ticket) pass = tickets.Take(ticket) ?? throw Refused.Stranger("초대 주소로 들어와 주세요.");
+            var who = pass is null ? store.Who(c.Request.Cookies[Cookie]) : store.Carries(pass) ?? throw Refused.Stranger("이 아이폰의 로그인이 풀렸습니다.");
             var changes = !(HttpMethods.IsGet(c.Request.Method) || HttpMethods.IsHead(c.Request.Method));
-            if (pass is null && (changes || c.WebSockets.IsWebSocketRequest) && !SameOrigin(c.Request)) throw new Refused(403, "다른 사이트에서 온 요청이라 막았습니다.");
+            if (pass is null && (changes || c.WebSockets.IsWebSocketRequest) && !SameOrigin(c.Request)) throw Refused.NotAllowed("다른 사이트에서 온 요청이라 막았습니다.");
             if (c.Request.Path.StartsWithSegments("/api") && c.Request.Path != "/api/join" && c.Request.Path != "/api/back" && !c.Request.Path.StartsWithSegments("/api/knock"))
-                (c.Items["me"], c.Items["login"]) = who ?? throw new Refused(401, "초대 주소로 들어와 주세요.");
+                (c.Items["me"], c.Items["login"]) = who ?? throw Refused.Stranger("초대 주소로 들어와 주세요.");
             await next(c);
         }
         catch (Exception e) when (!c.Response.HasStarted && e is Refused or BadHttpRequestException or IOException or UnauthorizedAccessException)

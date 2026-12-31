@@ -1,3 +1,4 @@
+using System.Net;
 using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
@@ -98,9 +99,9 @@ sealed class Files : IDisposable
         foreach (var part in (path ?? "").Normalize().Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
             if (part.StartsWith('.') || part.Contains('\\') || part.Any(char.IsControl) || part.Length > 240)
-                throw new Refused(400, "쓸 수 없는 이름입니다.");
+                throw new Refused("쓸 수 없는 이름입니다.");
             full = Path.Combine(full, part);
-            if (new FileInfo(full).LinkTarget is not null) throw new Refused(404, "없는 파일입니다.");
+            if (new FileInfo(full).LinkTarget is not null) throw Refused.Missing("없는 파일입니다.");
         }
         return full;
     }
@@ -110,14 +111,14 @@ sealed class Files : IDisposable
     public string Existing(string? path)
     {
         var full = Resolve(path);
-        return File.Exists(full) ? full : throw new Refused(404, "없는 파일입니다.");
+        return File.Exists(full) ? full : throw Refused.Missing("없는 파일입니다.");
     }
 
     /// <summary>파일이든 폴더든 있는 것. 맨 위 폴더 자체는 안 됨.</summary>
     public string Any(string? path)
     {
         var full = Resolve(path);
-        return full != root && Path.Exists(full) ? full : throw new Refused(404, "없는 파일입니다.");
+        return full != root && Path.Exists(full) ? full : throw Refused.Missing("없는 파일입니다.");
     }
 
     static string Free(string target)
@@ -145,7 +146,7 @@ sealed class Files : IDisposable
     public List<Entry> List(string? path)
     {
         var folder = new DirectoryInfo(Resolve(path));
-        if (!folder.Exists) throw new Refused(404, "없는 폴더입니다.");
+        if (!folder.Exists) throw Refused.Missing("없는 폴더입니다.");
         return [.. folder.EnumerateFileSystemInfos().Where(Shown).Select(See)
             .OrderBy(e => !e.Folder).ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase)];
     }
@@ -180,7 +181,7 @@ sealed class Files : IDisposable
     public string NewFolder(string? path)
     {
         var full = Resolve(path);
-        if (Path.Exists(full)) throw new Refused(409, "같은 이름이 이미 있습니다.");
+        if (Path.Exists(full)) throw Refused.Clash("같은 이름이 이미 있습니다.");
         Directory.CreateDirectory(full);
         return Relative(full);
     }
@@ -216,15 +217,15 @@ sealed class Files : IDisposable
     {
         foreach (var (old, part) in parts)
             if (part.Used < DateTime.UtcNow.AddDays(-1) && parts.TryRemove(old, out _)) File.Delete(Path.Combine(uploads, old));
-        if (size < 0) throw new Refused(400, "잘못된 크기입니다.");
-        if (new DriveInfo(root).AvailableFreeSpace - size < 1L << 30) throw new Refused(507, "모아가 있는 맥에 남은 공간이 모자랍니다.");
+        if (size < 0) throw new Refused("잘못된 크기입니다.");
+        if (new DriveInfo(root).AvailableFreeSpace - size < 1L << 30) throw new Refused(HttpStatusCode.InsufficientStorage, "모아가 있는 맥에 남은 공간이 모자랍니다.");
         var id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
         File.Create(Path.Combine(uploads, id)).Dispose();
         parts[id] = new(by, size);
         return id;
     }
 
-    Part Mine(string id, string by) => parts.TryGetValue(id, out var part) && part.By == by ? part : throw new Refused(404, "올리던 것이 없어졌습니다. 다시 올려 주세요.");
+    Part Mine(string id, string by) => parts.TryGetValue(id, out var part) && part.By == by ? part : throw Refused.Missing("올리던 것이 없어졌습니다. 다시 올려 주세요.");
 
     public long Reached(string id, string by)
     {
@@ -245,7 +246,7 @@ sealed class Files : IDisposable
             var buffer = new byte[1 << 16];
             for (int got; (got = await body.ReadAsync(buffer, stop)) > 0;)
             {
-                if (file.Length + got > part.Size) throw new Refused(400, "말한 것보다 큰 파일입니다.");
+                if (file.Length + got > part.Size) throw new Refused("말한 것보다 큰 파일입니다.");
                 await file.WriteAsync(buffer.AsMemory(0, got), CancellationToken.None);
             }
             return file.Length;
@@ -264,7 +265,7 @@ sealed class Files : IDisposable
         try
         {
             var temp = Path.Combine(uploads, id);
-            if (new FileInfo(temp).Length != part.Size) throw new Refused(409, "아직 다 올라오지 않았습니다.");
+            if (new FileInfo(temp).Length != part.Size) throw Refused.Clash("아직 다 올라오지 않았습니다.");
             Quarantine(temp);
             var kept = keep(temp);
             parts.TryRemove(id, out _);
@@ -285,11 +286,11 @@ sealed class Files : IDisposable
     public string Put(string temp, string? path, bool unique = false)
     {
         var target = Resolve(path);
-        if (target == root) throw new Refused(400, "파일 이름이 없습니다.");
+        if (target == root) throw new Refused("파일 이름이 없습니다.");
         lock (gate)
         {
             if (unique) target = Free(target);
-            if (Directory.Exists(target)) throw new Refused(409, "같은 이름의 폴더가 있습니다.");
+            if (Directory.Exists(target)) throw Refused.Clash("같은 이름의 폴더가 있습니다.");
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             var kept = VersionFolder(target);
             if (File.Exists(target))
@@ -329,7 +330,7 @@ sealed class Files : IDisposable
     public string OldFile(string? path, string id)
     {
         var full = Path.Combine(VersionFolder(Existing(path)), id);
-        return id.Length == 19 && id.All(char.IsAsciiDigit) && File.Exists(full) ? full : throw new Refused(404, "없는 버전입니다.");
+        return id.Length == 19 && id.All(char.IsAsciiDigit) && File.Exists(full) ? full : throw Refused.Missing("없는 버전입니다.");
     }
 
     /// <summary>이전 버전으로 되돌림. 지금 것도 이전 버전으로 남으므로 다시 되돌릴 수 있음.</summary>
@@ -358,9 +359,9 @@ sealed class Files : IDisposable
             var (source, target) = (Any(from), Resolve(to));
             if (source == target) return Relative(target);
             var recase = source.Normalize().Equals(target.Normalize(), StringComparison.OrdinalIgnoreCase); // 대소문자만 바꿈
-            if (target == root || !recase && Path.Exists(target)) throw new Refused(409, "같은 이름이 이미 있습니다.");
-            if (target.StartsWith(source + "/", StringComparison.OrdinalIgnoreCase)) throw new Refused(400, "폴더를 그 안으로 옮길 수는 없습니다.");
-            if (!Directory.Exists(Path.GetDirectoryName(target))) throw new Refused(404, "옮길 폴더가 없습니다.");
+            if (target == root || !recase && Path.Exists(target)) throw Refused.Clash("같은 이름이 이미 있습니다.");
+            if (target.StartsWith(source + "/", StringComparison.OrdinalIgnoreCase)) throw new Refused("폴더를 그 안으로 옮길 수는 없습니다.");
+            if (!Directory.Exists(Path.GetDirectoryName(target))) throw Refused.Missing("옮길 폴더가 없습니다.");
             var folder = Directory.Exists(source);
             // 이전 버전은 경로로 찾으므로 함께 옮김.
             var pairs = Inside(source).Select(f => (Old: VersionFolder(f), New: VersionFolder(target + f[source.Length..]))).Where(p => Directory.Exists(p.Old) && p.Old != p.New).ToList();
@@ -419,7 +420,7 @@ sealed class Files : IDisposable
         return [.. all.Where(t => t.At + KeepTrash >= DateTimeOffset.UtcNow).OrderByDescending(t => t.At)];
     }
 
-    Trashed InTrash(string id) => Trash().Find(t => t.Id == id) ?? throw new Refused(404, "휴지통에 없습니다.");
+    Trashed InTrash(string id) => Trash().Find(t => t.Id == id) ?? throw Refused.Missing("휴지통에 없습니다.");
 
     public string PutBack(string id)
     {

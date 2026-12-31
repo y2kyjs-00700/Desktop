@@ -20,6 +20,7 @@ sealed class Knocks(Store store, Action<string> changed)
         public DateTimeOffset? No { get; set; } // 돌려보낸 때
     }
 
+    // Life: 두드린 것이 살아 있는 동안. 주인이 알림을 보고 와서 들일 만큼은 되고, 잊은 것이 쌓이지는 않게. Rest: 돌려보낸 사람이 다시 두드리기까지.
     static readonly TimeSpan Life = TimeSpan.FromMinutes(10), Rest = TimeSpan.FromMinutes(1);
     const int Most = 3;
     readonly Lock gate = new();
@@ -43,7 +44,7 @@ sealed class Knocks(Store store, Action<string> changed)
         {
             Clean();
             // 방금 돌려보낸 이메일로는 잠깐 다시 묻지 않고, 그렇다고 바로 알려 줌.
-            if (knocks.Exists(k => k.Email == knock.Email && k.No is { } no && no + Rest > DateTimeOffset.UtcNow)) throw new Refused(403, "모아 주인이 방금 돌려보냈습니다. 1분 뒤에 다시 물어볼 수 있습니다.");
+            if (knocks.Exists(k => k.Email == knock.Email && k.No is { } no && no + Rest > DateTimeOffset.UtcNow)) throw Refused.NotAllowed("모아 주인이 방금 돌려보냈습니다. 1분 뒤에 다시 물어볼 수 있습니다.");
             // 이메일만 아는 남이 되풀이해 물어도 먼저 물은 사람의 것을 지우지 않음.
             // 넘치면 가장 나중 것을 새것으로 갈음해, 먼저 물은 사람과 방금 물은 사람이 모두 보이게 함.
             knocks.RemoveAll(k => k.Id == was && k.Email == knock.Email && k.Code is null);
@@ -84,7 +85,7 @@ sealed class Knocks(Store store, Action<string> changed)
         {
             Clean();
             if (knocks.Find(k => k.Id == id) is not { } knock) return null;
-            if (knock.No is not null) throw new Refused(403, "모아 주인이 들이지 않았습니다.");
+            if (knock.No is not null) throw Refused.NotAllowed("모아 주인이 들이지 않았습니다.");
             if (knock.Code is not null) knocks.Remove(knock);
             return knock.Code;
         }
@@ -104,7 +105,7 @@ sealed class Knocks(Store store, Action<string> changed)
         lock (gate)
         {
             Clean();
-            var knock = knocks.Find(k => k.Key == key && k is { Code: null, No: null }) ?? throw new Refused(404, "이미 지나간 물음입니다.");
+            var knock = knocks.Find(k => k.Key == key && k is { Code: null, No: null }) ?? throw Refused.Missing("이미 지나간 물음입니다.");
             if (yes)
             {
                 knock.Code = store.NewInvite(owner: false, Life, email: knock.Email);

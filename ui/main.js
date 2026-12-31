@@ -1,7 +1,8 @@
 'use strict';
 // 들어오기, 화면 바꾸기, 바로바로 알림 받기
 let tab, socket, wait = 500;
-let heardAt = 0, beats = false, quietLimit = 40000; // 모아가 15초마다 살아 있다는 말(beat)을 보냄. 예전 모아는 보내지 않으므로 한 번 들은 다음에만 따짐
+// 모아가 15초마다 살아 있다는 말(beat)을 보냄(Hub.cs의 Every). 두 번을 놓치고도 10초를 더 기다린 40초면 끊긴 것으로 침. 예전 모아는 보내지 않으므로 한 번 들은 다음에만 따짐
+let heardAt = 0, beats = false, quietLimit = 40000;
 let patience = 8000; // 다시 이을 때 답을 기다리는 동안. 소리 없이 죽은 줄로 물으면 답이 영영 오지 않음
 
 function show(name) {
@@ -170,7 +171,8 @@ function hurry() {
   if (!retry) {
     // 이어져 있는 듯해도 오래 못 들었으면 살펴봄. 멈춰 있던 동안 온 것은 바로 들어오므로 잠깐이면 앎.
     const mine = socket, since = heardAt;
-    if (quiet(20000)) setTimeout(() => { if (socket === mine && mine.readyState === 1 && heardAt === since) relink(); }, 3000);
+    if (quiet(20000)) // 15초마다 오는 말을 한 번 놓친 것
+       setTimeout(() => { if (socket === mine && mine.readyState === 1 && heardAt === since) relink(); }, 3000);
     return;
   }
   clearTimeout(retry);
@@ -297,7 +299,12 @@ async function enter(code) {
 addEventListener('hashchange', () => { if (/^#(join|back)=/.test(location.hash)) enter(); else if (state) fromNotice(); });
 
 // 창에서 부름: 알림을 누르면 그 방을 엶. 방이 없으면 들어오려는 사람을 알린 것.
-const openFromNotice = safely(async id => { show(id ? 'chat' : 'people'); if (id) await openRoom(id); });
+const openFromNotice = safely(async id => {
+  const news = /^board:(\d+)$/.exec(id ?? ''); // 소식 알림이면 그 글을 엶
+  if (news) { if (canBoard()) { show('board'); await openNews(+news[1]); } return; }
+  show(id ? 'chat' : 'people');
+  if (id) await openRoom(id);
+});
 
 function find() {
   const box = $({ chat: 'find-chat', files: 'find-file' }[tab] ?? 'find-chat');

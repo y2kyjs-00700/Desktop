@@ -60,7 +60,7 @@ sealed partial class Keeper : IDisposable
         if (kept.Place is null || quit.IsCancellationRequested) return;
         lock (timer)
         {
-            stirred = true;
+            stirred = true; // 말이 잇달아 오가는 동안은 미루고, 4초 조용해지면 한꺼번에 베낌
             try { timer.Change(TimeSpan.FromSeconds(4), Timeout.InfiniteTimeSpan); }
             catch (ObjectDisposedException) { }
         }
@@ -97,7 +97,7 @@ sealed partial class Keeper : IDisposable
     /// <summary>null이면 그만 보관함. 이미 보관한 것은 그대로 둠.</summary>
     public async Task Set(string? place)
     {
-        if (place is not null && !Places().Exists(p => p.Id == place)) throw new Refused(404, "이 맥에 이어져 있지 않은 클라우드입니다.");
+        if (place is not null && !Places().Exists(p => p.Id == place)) throw Refused.Missing("이 맥에 이어져 있지 않은 클라우드입니다.");
         await one.WaitAsync();
         try
         {
@@ -340,6 +340,7 @@ sealed partial class Keeper : IDisposable
         lock (timer)
         {
             if (stirred) return; // 그사이 바뀐 것이 있어 곧 다시 하기로 되어 있음
+            // 클라우드가 잠깐 안 되면 5분 뒤, 계속 안 되면 두 배씩 늘려 두 시간까지
             try { timer.Change(TimeSpan.FromMinutes(Math.Min(5 << Math.Min(fails++, 5), 120)), Timeout.InfiniteTimeSpan); }
             catch (ObjectDisposedException) { }
         }

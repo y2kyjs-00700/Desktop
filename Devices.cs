@@ -17,7 +17,7 @@ static class Devices
 
     public static Task Refuse(HttpContext c)
     {
-        c.Response.StatusCode = 403;
+        c.Response.StatusCode = StatusCodes.Status403Forbidden;
         if (c.Request.Path.StartsWithSegments("/api")) return c.Response.WriteAsJsonAsync(new { error = "모아는 아이폰과 맥에서만 씁니다." });
         c.Response.ContentType = "text/html; charset=utf-8";
         return c.Response.WriteAsync("""

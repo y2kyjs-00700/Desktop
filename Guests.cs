@@ -40,16 +40,16 @@ sealed partial class Guests(string data, Func<string?> ours) : IAsyncDisposable
     {
         var found = Address().Match(said ?? "").Value;
         if (found.StartsWith("moa:", StringComparison.OrdinalIgnoreCase)) found = "https:" + found[4..];
-        if (!Uri.TryCreate(found, UriKind.Absolute, out var url) || url.Scheme != "https" && !url.IsLoopback) throw new Refused(400, "초대받은 주소를 그대로 붙여 넣어 주세요. https로 시작합니다.");
+        if (!Uri.TryCreate(found, UriKind.Absolute, out var url) || url.Scheme != "https" && !url.IsLoopback) throw new Refused("초대받은 주소를 그대로 붙여 넣어 주세요. https로 시작합니다.");
         var site = url.GetLeftPart(UriPartial.Authority);
-        if (ours() is { } mine && new Uri(mine).Authority == url.Authority) throw new Refused(400, "내 모아의 주소입니다. 부를 사람에게 보내 주세요.");
+        if (ours() is { } mine && new Uri(mine).Authority == url.Authority) throw new Refused("내 모아의 주소입니다. 부를 사람에게 보내 주세요.");
         await one.WaitAsync();
         try
         {
             var place = All.FirstOrDefault(p => p.Url == site);
             if (place is null)
             {
-                if (!await Visit.Reaches(site)) throw new Refused(502, "그 모아에 닿지 않습니다. 그 사람의 컴퓨터에서 모아가 켜져 있는지 물어보고 다시 해 주세요.");
+                if (!await Visit.Reaches(site)) throw new Refused(HttpStatusCode.BadGateway, "그 모아에 닿지 않습니다. 그 사람의 컴퓨터에서 모아가 켜져 있는지 물어보고 다시 해 주세요.");
                 place = await Add(new(Guid.NewGuid().ToString("N")[..8], site, 0));
                 Save();
             }
@@ -153,7 +153,7 @@ sealed class Visit : IAsyncDisposable
             });
             var app = builder.Build();
             var visit = new Visit(place with { Port = port }, app, changed);
-            app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20), KeepAliveTimeout = TimeSpan.FromSeconds(20) });
+            app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = Hub.Poke, KeepAliveTimeout = Hub.Poke });
             app.Use(App.Dress);
             App.MapScreens(app, visiting: true);
             app.Map("/api/{**rest}", visit.Pass);
@@ -182,7 +182,7 @@ sealed class Visit : IAsyncDisposable
 
     async Task Pass(HttpContext c)
     {
-        if (!App.SameOrigin(c.Request)) { c.Response.StatusCode = 403; return; }
+        if (!App.SameOrigin(c.Request)) { c.Response.StatusCode = StatusCodes.Status403Forbidden; return; }
         try
         {
             if (c.WebSockets.IsWebSocketRequest) await Socket(c);
@@ -199,7 +199,7 @@ sealed class Visit : IAsyncDisposable
     {
         _ = Look();
         c.Response.Clear();
-        c.Response.StatusCode = 503;
+        c.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
         return c.Response.WriteAsJsonAsync(new { error = $"{(Place.Name is { } name ? $"{name} 님" : "그 사람")}의 컴퓨터에 닿지 않습니다. 켜지면 저절로 이어집니다." });
     }
 
@@ -269,7 +269,7 @@ sealed class Visit : IAsyncDisposable
         using var there = new ClientWebSocket();
         there.Options.SetRequestHeader("Origin", Place.Url);
         there.Options.SetRequestHeader("User-Agent", Devices.Agent);
-        there.Options.KeepAliveInterval = there.Options.KeepAliveTimeout = TimeSpan.FromSeconds(20);
+        there.Options.KeepAliveInterval = there.Options.KeepAliveTimeout = Hub.Poke;
         if (c.Request.Cookies[Login] is { } login) there.Options.SetRequestHeader("Cookie", $"{App.Cookie}={login}");
         there.Options.CollectHttpResponseDetails = true;
         try { await there.ConnectAsync(new Uri($"ws{Place.Url[4..]}{c.Request.GetEncodedPathAndQuery()}"), stop.Token); }

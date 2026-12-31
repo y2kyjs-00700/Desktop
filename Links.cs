@@ -76,10 +76,10 @@ sealed class Links
     {
         lock (gate)
         {
-            if (!Lives.Contains(days)) throw new Refused(400, "하루, 이레, 한 달 가운데 골라 주세요.");
+            if (!Lives.Contains(days)) throw new Refused("하루, 이레, 한 달 가운데 골라 주세요.");
             files.Existing(path);
             var left = all.Where(l => Alive(l) && l.Id != instead).ToList();
-            if (left.Count >= All || left.Count(l => l.By == me.Id) >= Mine) throw new Refused(409, "보내 둔 주소가 너무 많습니다. 다 쓴 것을 거둔 다음 다시 만들어 주세요.");
+            if (left.Count >= All || left.Count(l => l.By == me.Id) >= Mine) throw Refused.Clash("보내 둔 주소가 너무 많습니다. 다 쓴 것을 거둔 다음 다시 만들어 주세요.");
             var code = Convert.ToBase64String(RandomNumberGenerator.GetBytes(18)).Replace('+', '-').Replace('/', '_');
             var link = new Link(Hash(code), Flat(path), me.Id, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddDays(days), days, site);
             Save([.. left, link]);
@@ -97,7 +97,7 @@ sealed class Links
         }
     }
 
-    Link Own(Member me, string? id) => all.Find(l => l.Id == id && (me.Owner || l.By == me.Id)) ?? throw new Refused(404, "이미 거뒀거나 없는 주소입니다.");
+    Link Own(Member me, string? id) => all.Find(l => l.Id == id && (me.Owner || l.By == me.Id)) ?? throw Refused.Missing("이미 거뒀거나 없는 주소입니다.");
 
     public Link Cancel(Member me, string id)
     {
@@ -222,7 +222,7 @@ static partial class App
         });
         app.MapPost("/api/links", (LinkBody body, HttpContext c) =>
         {
-            var at = new Uri(road() ?? throw new Refused(409, "아직 클라우드에 이어지지 않았습니다. 이어진 다음 다시 눌러 주세요."));
+            var at = new Uri(road() ?? throw Refused.Clash("아직 클라우드에 이어지지 않았습니다. 이어진 다음 다시 눌러 주세요."));
             var (code, link) = body.Id is null ? links.Make(Me(c), body.Path, body.Days, at.Authority) : links.Again(Me(c), body.Id, at.Authority);
             log.Add(Me(c), "link", link.Path);
             Tell(link);
@@ -245,7 +245,7 @@ static partial class App
         IResult None(HttpContext c)
         {
             Bare(c);
-            return Results.Content(Given.None(), "text/html; charset=utf-8", statusCode: 404);
+            return Results.Content(Given.None(), "text/html; charset=utf-8", statusCode: StatusCodes.Status404NotFound);
         }
         // 그림은 크기가 알맞은 것만 미리 보여 줌. heic는 못 여는 기계가 많아 뺌.
         static bool Seen(string name, string full) => Path.GetExtension(name).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".gif" or ".webp" && new FileInfo(full).Length < 40_000_000;

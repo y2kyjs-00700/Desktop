@@ -29,6 +29,7 @@ sealed class Cloud(string data, int port, Action changed, CancellationToken stop
     static readonly string? Pretend = Environment.GetEnvironmentVariable("MOA_CLOUD");
 
     static readonly Regex Joined = new(@"^(\S+ )?INF Registered tunnel connection"), Refusal = new(@"^(\S+ )?ERR Register tunnel error.*Unauthorized");
+    /// <summary>이만큼 해도 안 이어지면 와이파이를 바꿔 보라고 알림. 느려도 보통은 이어진 뒤이고, 사람이 고장으로 여기기 전.</summary>
     static readonly TimeSpan Patience = TimeSpan.FromSeconds(Pretend is null ? 60 : 3);
 
     readonly string file = Path.Combine(data, "cloud.json"), folder = Path.Combine(data, "cloud");
@@ -123,7 +124,7 @@ sealed class Cloud(string data, int port, Action changed, CancellationToken stop
             {
                 if (Since is not null) { Since = null; changed(); }
             }
-            wait = DateTimeOffset.UtcNow - began > TimeSpan.FromMinutes(2) ? 1 : Math.Min(wait * 2, 60);
+            wait = DateTimeOffset.UtcNow - began > TimeSpan.FromMinutes(2) ? 1 : Math.Min(wait * 2, 60); // 잘 이어져 있다 끊긴 것이면 바로, 켜자마자 끊기는 것이면 점점 뜸하게
             try { await Task.Delay(TimeSpan.FromSeconds(wait), stop); }
             catch (OperationCanceledException) { }
         }
@@ -205,7 +206,7 @@ sealed class Cloud(string data, int port, Action changed, CancellationToken stop
         try
         {
             await Download(program + ".new", stop);
-            if (!await Genuine(program + ".new", stop)) throw new Refused(500, "받은 프로그램이 진짜인지 확인되지 않아 쓰지 않았습니다. 다시 받아 봅니다.");
+            if (!await Genuine(program + ".new", stop)) throw new Refused(HttpStatusCode.InternalServerError, "받은 프로그램이 진짜인지 확인되지 않아 쓰지 않았습니다. 다시 받아 봅니다.");
             File.Move(program + ".new", program, overwrite: true);
         }
         catch (Exception e) when (have && e is HttpRequestException or IOException or InvalidDataException or Refused) { } // 새것을 못 받았으면 쓰던 것으로
@@ -260,7 +261,7 @@ sealed class Cloud(string data, int port, Action changed, CancellationToken stop
     {
         using var web = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
         using var response = await web.PostAsync($"{Pretend?.Split('|')[0] ?? "https://api.trycloudflare.com"}/tunnel", new StringContent("", Encoding.UTF8, "application/json"), stop);
-        if ((int)response.StatusCode == 429) throw new Refused(429, "클라우드가 지금 붐빕니다. 잠시 뒤에 저절로 다시 해 봅니다.");
+        if (response.StatusCode == HttpStatusCode.TooManyRequests) throw new Refused(HttpStatusCode.TooManyRequests, "클라우드가 지금 붐빕니다. 잠시 뒤에 저절로 다시 해 봅니다.");
         response.EnsureSuccessStatusCode();
         var lent = (await response.Content.ReadFromJsonAsync<Borrowed>(stop))?.Result;
         if (lent is not { Hostname.Length: > 0, Secret.Length: > 0 }) throw new InvalidDataException("클라우드가 주소를 주지 않았습니다.");
@@ -286,7 +287,7 @@ sealed class Cloud(string data, int port, Action changed, CancellationToken stop
     static async Task End(Process process)
     {
         process.StandardInput.Close();
-        using var late = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        using var late = new CancellationTokenSource(TimeSpan.FromSeconds(4)); // 맥은 끌 때 앱을 오래 기다려 주지 않으므로, 얌전히 안 끝나면 그냥 끝냄
         try { await process.WaitForExitAsync(late.Token); }
         catch (OperationCanceledException) { process.Kill(); }
     }

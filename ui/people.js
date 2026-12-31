@@ -213,7 +213,7 @@ function setRelay() {
   const key = el('input', { type: 'password', required: true, autocomplete: 'off', placeholder: '24자 이상' });
   return sheet({
     title: '내 서버로 잇기', ok: '잇기', wide: true,
-    body: [el('p', {}, '늘 켜져 있는 내 서버에 모아를 올려 두었다면 클라우드 대신 그것을 거쳐 이을 수 있습니다. 하는 방법은 모아 소스 폴더의 설명 파일에 있습니다. 서버가 없으면 그냥 클라우드를 쓰세요.'),
+    body: [el('p', {}, '늘 켜져 있는 내 서버에 모아를 올려 두었다면 클라우드 대신 그것을 거쳐 이을 수 있습니다. 하는 방법은 모아 소스 폴더의 개발.md에 있습니다. 서버가 없으면 그냥 클라우드를 쓰세요.'),
       el('label', { className: 'field' }, '내 서버 주소', url), el('label', { className: 'field' }, '열쇠', key, el('small', {}, '서버에서 모아를 켤 때 정한 열쇠와 같아야 합니다.'))],
     work: async () => { await api('PUT', '/api/relay', { url: url.value.trim(), key: key.value.trim() }); await refresh(); },
   });

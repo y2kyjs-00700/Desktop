@@ -19,6 +19,17 @@ sealed class Hub
     }
 
     /// <summary>아무 일이 없어도 가끔 보내는 말. 화면은 이것이 오래 안 오면 끊긴 줄 알고 다시 이음(ui/main.js).</summary>
+    /// <remarks>
+    /// 15초인 까닭: 화면은 40초 동안 못 들으면 끊긴 것으로 침(quietLimit). 두 번 잇달아 보내므로(15, 30초) 하나가 늦어도 멀쩡한 줄을 끊지 않음.
+    /// 가려 뒀다 다시 연 화면은 20초만 못 들어도 살펴보므로(hurry), 바꾸려면 20초보다 짧게, 그보다 길게 하려면 ui/main.js의 두 값도 함께 늘려야 함.
+    /// 더 짧으면 끊긴 것을 빨리 알지만 아이폰이 자주 깨어남. 이 테두리 안에서 고른 값이고, 배터리를 재 보고 정한 것은 아님.
+    /// </remarks>
+    static readonly TimeSpan Every = TimeSpan.FromSeconds(15);
+    /// <summary>
+    /// 줄이 살아 있는지 서버끼리 두드려 보는 사이이자, 답을 기다리는 동안. 화면은 이것을 못 보므로 Beat가 따로 있음.
+    /// 공유기와 클라우드는 1~2분쯤 조용한 줄을 끊으므로 그보다 훨씬 잦아야 함. 죽은 줄은 늦어도 이것의 두 배 안에 앎.
+    /// </summary>
+    public static readonly TimeSpan Poke = TimeSpan.FromSeconds(20);
     static readonly byte[] Beat = JsonSerializer.SerializeToUtf8Bytes(new { type = "beat" });
     const int MaxSaid = 64 << 10;
     readonly ConcurrentDictionary<Client, byte> clients = [];
@@ -75,7 +86,7 @@ sealed class Hub
         {
             if (!welcome()) { socket.Abort(); return; }
             Send(new { type = "people" });
-            using var beat = new Timer(_ => client.Queue.Writer.TryWrite((Beat, false)), null, TimeSpan.Zero, TimeSpan.FromSeconds(15));
+            using var beat = new Timer(_ => client.Queue.Writer.TryWrite((Beat, false)), null, TimeSpan.Zero, Every);
             var buffer = new byte[1024];
             var length = 0;
             while (true)

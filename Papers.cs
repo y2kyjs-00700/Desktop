@@ -228,7 +228,7 @@ sealed class Papers : IDisposable
         var find = (words ?? "").Normalize().Trim();
         if (!OperatingSystem.IsMacOS() || find.Length is < 2 or > 100 || find.Any(char.IsControl)) return [];
         var hits = new List<string>();
-        var asked = Run("/usr/bin/mdfind", ["-onlyin", root, $"kMDItemTextContent == \"*{Quoted(find)}*\"cd"], TimeSpan.FromSeconds(3), hits);
+        var asked = Run("/usr/bin/mdfind", ["-onlyin", root, $"kMDItemTextContent == \"*{Quoted(find)}*\"cd"], TimeSpan.FromSeconds(3), hits); // 찾는 칸에 적는 대로 도는 것이라, 늦으면 찾은 데까지만 보임
         var scanned = await Task.Run(() => Scan(find, stop), CancellationToken.None);
         try { await asked; }
         catch (Exception e) when (e is TimeoutException or OperationCanceledException or System.ComponentModel.Win32Exception) { } // 그때까지 찾은 것만
@@ -275,7 +275,7 @@ static partial class App
             var made = await papers.Big(files.Existing(path));
             var page = made?.EndsWith(".html", StringComparison.Ordinal) == true;
             if (show != true) return Results.Json(new { kind = made is null ? null : page ? "page" : "picture" });
-            if (made is null) throw new Refused(404, "미리 볼 수 없는 파일입니다.");
+            if (made is null) throw Refused.Missing("미리 볼 수 없는 파일입니다.");
             if (page) c.Response.Headers.ContentSecurityPolicy = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"; // 남이 올린 문서이므로 아무것도 돌리거나 불러오지 못하게
             return Results.File(made, page ? "text/html; charset=utf-8" : "image/png");
         });

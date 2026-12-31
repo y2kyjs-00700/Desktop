@@ -72,7 +72,7 @@ sealed class Push : IDisposable
             }
         }
         catch (Exception e) when (e is FormatException or CryptographicException) { }
-        throw new Refused(400, "이 아이폰의 알림 주소를 알아볼 수 없습니다.");
+        throw new Refused("이 아이폰의 알림 주소를 알아볼 수 없습니다.");
     }
 
     // ── 알릴 것 ──
@@ -87,6 +87,23 @@ sealed class Push : IDisposable
             if (store.RoomFor(member, m.Room) is { } room)
                 Send(member, room.Id, room.Direct ? m.Name : $"{m.Name} ({room.Name})", m.Text is { Length: > 0 } text ? text : m.Media is { } media ? Word(media.Name) : "새 메시지", $"m{room.Id}", TimeSpan.FromDays(1));
     }
+
+    /// <summary>새 소식이나 새 공지를 모두에게. 쓰거나 공지로 올린 사람은 뺌.</summary>
+    public void Posted(News post, string by)
+    {
+        foreach (var member in store.Members().Where(m => m.Id != by))
+            Send(member.Id, NewsRoom(post.N), post.Pinned ? $"공지 · {post.Name}" : $"새 소식 · {post.Name}", post.Title, $"n{post.N}", TimeSpan.FromDays(3));
+    }
+
+    /// <summary>댓글은 그 글을 쓴 사람과 먼저 댓글을 단 사람에게만. 모두에게 보내면 너무 자주 울림.</summary>
+    public void Commented(News post, Comment said)
+    {
+        foreach (var member in (post.Comments ?? []).Select(c => c.From).Prepend(post.From).Distinct().Where(id => id != said.From))
+            Send(member, NewsRoom(post.N), $"{said.Name} · 댓글", $"{post.Title}: {said.Text}", $"n{post.N}", TimeSpan.FromDays(1));
+    }
+
+    /// <summary>알림을 누르면 화면이 대화방 대신 이 글을 엶(ui/main.js의 openFromNotice).</summary>
+    static string NewsRoom(long n) => $"board:{n}";
 
     /// <summary>전화가 울리는 동안 몇 번 되풀이해 알리고, 끝내 받지 않았으면 그렇다고 적어 줌.</summary>
     /// <param name="how">울리는 중이면 true, 받았으면 false, 받지 않고 끝났으면 null.</param>

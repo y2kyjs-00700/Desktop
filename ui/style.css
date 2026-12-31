@@ -61,10 +61,11 @@ progress::-moz-progress-bar { background: var(--accent); }
 .face.small u { min-width: 8px; min-height: 8px; box-shadow: 0 0 0 2px var(--sink) !important; }
 .face.big { --big: 88px; }
 .face u { position: absolute; right: 0; bottom: 0; width: 27%; height: 27%; min-width: 10px; min-height: 10px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 2.5px var(--side); }
-.face.group s { position: absolute; width: 36%; height: 36%; border-radius: 50%; background: #fff; opacity: .93; left: 32%; top: 20%; }
-.face.group s:nth-child(1) { background: var(--gold); opacity: 1; }
-.face.group s:nth-child(2) { left: 19%; top: 43%; background: #9fd0fa; }
-.face.group s:nth-child(3) { left: 45%; top: 43%; }
+/* 동그라미 셋이 겹칠수록 밝아짐: 빛처럼 더해져서 다 겹친 가운데가 가장 밝음 */
+.face.group { isolation: isolate; }
+.face.group s { position: absolute; width: 42%; height: 42%; border-radius: 50%; mix-blend-mode: screen; left: 29%; top: 18.5%; background: #c98a10; }
+.face.group s:nth-child(2) { left: 17.5%; top: 38.5%; background: #2f78bd; }
+.face.group s:nth-child(3) { left: 40.5%; top: 38.5%; background: #7089a1; }
 .kind { --big: 38px; width: var(--big); height: var(--big); position: relative; flex: none; display: block; }
 .kind svg { width: 100%; height: 100%; display: block; }
 .kind .page { fill: var(--page); stroke: color-mix(in srgb, var(--dye) 45%, var(--line)); stroke-width: 1.6; }
