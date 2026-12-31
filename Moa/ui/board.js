@@ -54,7 +54,7 @@ function newsRow(p, on) {
     el('span', { className: 'about' },
       el('span', { className: 'line' }, p.fresh && el('i', { className: 'news-dot', role: 'img', ariaLabel: '안 읽은 글' }), el('strong', {}, p.title), el('time', {}, brief(p.at))),
       el('span', { className: 'line' }, el('span', { className: 'said' }, `${p.name}${p.text ? `: ${p.text}` : ''}`),
-        p.meet && el('small', { className: 'news-when' }, icon('calendar'), meetDay(p.meet, true)), p.poll && icon('poll'), p.files > 0 && !p.picture && icon('clip'), p.comments > 0 && el('small', { className: 'news-count', ariaLabel: `댓글 ${p.comments}개` }, icon('chat'), p.comments))),
+        p.dues && icon('coin'), p.meet && el('small', { className: 'news-when' }, icon('calendar'), meetDay(p.meet, true)), p.poll && icon('poll'), p.files > 0 && !p.picture && icon('clip'), p.comments > 0 && el('small', { className: 'news-count', ariaLabel: `댓글 ${p.comments}개` }, icon('chat'), p.comments))),
     p.picture && el('img', { className: 'news-thumb', src: `/api/board/files/${p.picture}?show=true`, alt: '', loading: 'lazy' }));
 }
 
@@ -98,6 +98,7 @@ function drawPost() {
     ...(p.text ? [part('text', p.text, () => el('p', { className: 'words' }, linked(p.text)))] : []),
     ...(shots.length ? [part('shots', shots, () => el('div', { className: `news-shots${shots.length === 1 ? ' one' : ''}` }, shots.map((f, i) => el('button', { ariaLabel: `${f.name} 크게 보기`, onclick: () => look(shots.map(newsLook), i) },
       kindOf(f.name).id === 'image' ? el('img', { src: `/api/board/files/${f.id}?show=true`, alt: f.name, loading: 'lazy' }) : [el('video', { src: `/api/board/files/${f.id}?show=true#t=0.1`, preload: 'metadata', muted: true, playsInline: true }), el('span', { className: 'news-play' }, icon('play'))]))))] : []),
+    ...(p.dues ? [part('dues', [p.dues, state.me.id], () => duesBox(p))] : []),
     ...(p.meet ? [part('meet', [p.meet, state.me.id], () => meetBox(p))] : []),
     ...(p.poll ? [part('poll', [p.poll, state.me.id], () => pollBox(p))] : []),
     ...(rest.length ? [part('files', rest, () => el('ul', { className: 'rows news-files' }, rest.map((f, i) => el('li', {}, sheetIcon(f.name), el('button', { className: 'open grow', onclick: () => look(rest.map(newsLook), i) }, el('strong', {}, f.name), el('small', {}, size(f.size))),
@@ -105,6 +106,20 @@ function drawPost() {
     part('said', p.comments.length, () => el('h3', {}, p.comments.length ? `댓글 ${p.comments.length}` : '아직 댓글이 없습니다')),
     ...p.comments.map(c => part(`c${c.n}`, [c, when(c.at)], () => commentRow(p, c))),
   ]);
+}
+const won = n => `${n.toLocaleString('ko-KR')}원`;
+/** 회비 칸. 쓴 사람과 주인은 이름을 눌러 냄/안 냄을 적고, 다른 사람은 보기만 함. */
+function duesBox(p) {
+  const { amount, paid, unpaid, mine } = p.dues, can = p.from === state.me.id || state.me.owner, all = paid.length + unpaid.length;
+  const mark = (who, yes) => safely(async () => { await api('PUT', `/api/board/${p.n}/paid`, { member: who.id, paid: yes }); await openNews(p.n, true); });
+  const chip = (who, yes) => can
+    ? el('button', { className: `payer${yes ? ' on' : ''}`, ariaPressed: String(yes), title: yes ? '안 낸 것으로 바꾸기' : '낸 것으로 적기', onclick: mark(who, !yes) }, yes && icon('check'), who.name)
+    : el('span', { className: `payer${yes ? ' on' : ''}` }, yes && icon('check'), who.name);
+  return el('section', { className: 'news-dues' },
+    el('div', { className: 'line' }, icon('coin'), el('strong', {}, `회비 ${won(amount)}`), el('small', {}, `${paid.length}/${all}명 냄 · ${won(amount * paid.length)}`)),
+    el('p', { className: 'mine' }, mine ? '나는 냈습니다.' : '나는 아직 안 냈습니다.'),
+    el('div', { className: 'payers' }, ...paid.map(w => chip(w, true)), ...unpaid.map(w => chip(w, false))),
+    can && el('small', { className: 'hint' }, '이름을 누르면 낸 것과 안 낸 것이 바뀝니다.'));
 }
 /** 모임 때. short면 목록에 붙일 만큼 짧게. */
 function meetDay(at, short) {
@@ -217,14 +232,19 @@ async function writeNews(post) {
   for (const one of [meetAt, place]) one.addEventListener('input', () => keep());
   meet.append(el('div', { className: 'line' }, icon('calendar'), el('strong', { className: 'grow' }, '모임'), !post?.meet && el('button', { type: 'button', className: 'icon', title: '모임 빼기', onclick: () => { meet.hidden = true; keep(); } }, icon('close'))), meetAt, place);
   const meetOn = () => !meet.hidden;
+  const dues = el('div', { className: 'news-dues-edit', hidden: !draft.dues });
+  const amount = el('input', { type: 'number', min: 1, max: 100000000, step: 1, inputMode: 'numeric', value: draft.dues?.amount ?? '', placeholder: '한 사람 금액(원)', ariaLabel: '회비 금액' });
+  amount.addEventListener('input', () => keep());
+  dues.append(el('div', { className: 'line' }, icon('coin'), el('strong', { className: 'grow' }, '회비'), el('button', { type: 'button', className: 'icon', title: '회비 빼기', onclick: () => { dues.hidden = true; keep(); } }, icon('close'))), amount);
+  const duesOn = () => !post && !dues.hidden;
   const keep = () => {
     if (over) return;
     Object.assign(draft, { title: title.value, text: text.value, pinned: pin.checked, files: items.filter(f => f.id).map(({ id, name, size }) => ({ id, name, size })),
       poll: !post && pollOn() ? { options: [...choices.children].map(c => c.value), multi: multi.checked } : null,
-      meet: meetOn() ? { at: meetAt.value, place: place.value } : null });
+      meet: meetOn() ? { at: meetAt.value, place: place.value } : null, dues: duesOn() ? { amount: amount.value } : null });
     const same = post && draft.title === post.title && draft.text === post.text && JSON.stringify(draft.files.map(f => f.id)) === JSON.stringify(post.files.map(f => f.id))
       && (!post.meet || draft.meet?.at === localInput(post.meet.at) && draft.meet?.place === (post.meet.place ?? ''));
-    if (same || !post && !draft.title.trim() && !draft.text.trim() && !draft.files.length && !draft.poll && !draft.meet) localStorage.removeItem(slot); else localStorage[slot] = JSON.stringify(draft);
+    if (same || !post && !draft.title.trim() && !draft.text.trim() && !draft.files.length && !draft.poll && !draft.meet && !draft.dues) localStorage.removeItem(slot); else localStorage[slot] = JSON.stringify(draft);
   };
   const drawChips = () => chips.replaceChildren(...items.map(f => el('li', {}, sheetIcon(f.name), el('span', { className: 'grow' }, el('strong', {}, f.name), f.state === 'go' ? el('progress', { max: 1, value: f.part }) : el('small', { className: f.state === 'bad' ? 'why' : '' }, f.state === 'bad' ? f.why : size(f.size))),
     f.state === 'bad' && f.file && el('button', { type: 'button', onclick: () => send(f) }, '다시'),
@@ -248,7 +268,8 @@ async function writeNews(post) {
   const restart = kept && el('p', { className: 'news-kept' }, '쓰던 글을 이어서 씁니다. ', el('button', { type: 'button', className: 'text', onclick: () => { over = true; for (const f of items) f.stop?.(); localStorage.removeItem(slot); box.close(); safely(writeNews)(post); } }, post ? '올린 글로 되돌리기' : '지우고 새로 쓰기'));
   const done = await sheet({
     title: post ? '글 고치기' : '글쓰기', ok: post ? '고치기' : '올리기', wide: true,
-    body: [restart, title, text, (!post || post.meet) && meet, !post && poll, chips, el('div', { className: 'news-tools' }, el('button', { type: 'button', onclick: () => input.click() }, icon('clip'), '사진과 파일'), input,
+    body: [restart, title, text, (!post || post.meet) && meet, !post && poll, !post && state.me.owner && dues, chips, el('div', { className: 'news-tools' }, el('button', { type: 'button', onclick: () => input.click() }, icon('clip'), '사진과 파일'), input,
+      !post && state.me.owner && el('button', { type: 'button', onclick: () => { dues.hidden = false; keep(); amount.focus(); } }, icon('coin'), '회비'),
       !post && el('button', { type: 'button', onclick: () => { meet.hidden = false; keep(); meetAt.focus(); } }, icon('calendar'), '모임'),
       !post && el('button', { type: 'button', onclick: () => { poll.hidden = false; keep(); choices.querySelector('input:placeholder-shown')?.focus(); } }, icon('poll'), '투표'),
       !post && state.board.lead && el('label', {}, pin, '공지로 맨 위에 두기'))],
@@ -261,8 +282,9 @@ async function writeNews(post) {
       const picks = pollOn() ? [...choices.children].map(c => c.value.trim()).filter(Boolean) : null;
       if (!post && picks && picks.length < 2) { (choices.querySelector('input:placeholder-shown') ?? choices.lastChild).focus(); throw new Error('투표에는 고를 것이 둘 이상 있어야 합니다.'); }
       if (meetOn() && !meetAt.value) { meetAt.focus(); throw new Error('모임 날짜와 시각을 골라 주세요.'); }
+      if (duesOn() && !(+amount.value >= 1)) { amount.focus(); throw new Error('회비 금액을 적어 주세요.'); }
       const body = { title: title.value, text: text.value, files: items.map(f => f.id), pinned: pin.checked, key: draft.key, ...(!post && picks && { poll: picks, multi: multi.checked }),
-        ...(meetOn() && { meetAt: new Date(meetAt.value).toISOString(), place: place.value }) };
+        ...(meetOn() && { meetAt: new Date(meetAt.value).toISOString(), place: place.value }), ...(duesOn() && { dues: Math.round(+amount.value) }) };
       try { var { n } = await api(post ? 'PATCH' : 'POST', post ? `/api/board/${post.n}` : '/api/board', body); } catch (error) {
         // 하루가 지났거나 모아를 다시 켜서 올려 둔 파일이 치워졌으면, 가지고 있는 것은 다시 올리고 없는 것은 골라 달라고 함
         if (error.status === 409) { const old = new Set(post?.files.map(f => f.id)); for (const f of items.filter(f => !old.has(f.id))) if (f.file) send(f); else Object.assign(f, { state: 'bad', id: undefined, why: '빼고 다시 붙여 주세요' }); drawChips(); }

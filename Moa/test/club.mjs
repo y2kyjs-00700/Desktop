@@ -186,6 +186,26 @@ test('모임: 때와 곳을 붙이고, 가요/못 가요를 고르고 거두고,
   await bob.fails(404, 'PUT', `/api/board/${await write(bob, '모임 없음')}/go`, { going: true });
 });
 
+test('회비: 주인만 걷고, 쓴 사람과 주인이 낸 사람을 적고, 모두 볼 수 있음', async () => {
+  await ann.fails(403, 'POST', '/api/board', { title: '회비 아님', dues: 10000 });
+  for (const bad of [0, -5, 100_000_001]) await owner.fails(400, 'POST', '/api/board', { title: '잘못된 회비', dues: bad });
+  const n = await write(owner, '1월 회비', { dues: 30000 });
+  assert.equal((await list(bob)).posts.find(p => p.n === n).dues, 30000);
+  const dues = async who => (await read(who, n)).dues, pay = (who, member, paid) => who.ok('PUT', `/api/board/${n}/paid`, { member, paid });
+  const id = name => state.people.find(p => p.name === name).id, state = await owner.ok('GET', '/api/state');
+  let got = await dues(bob);
+  assert.deepEqual([got.amount, got.paid.length, got.unpaid.length, got.mine], [30000, 0, state.people.length, false]); // 처음에는 모두 안 냄
+  await pay(owner, id('보람'), true); await pay(owner, id('안나'), true); await pay(owner, id('보람'), true); // 두 번 적어도 하나
+  await bob.fails(403, 'PUT', `/api/board/${n}/paid`, { member: id('보람'), paid: false }); // 남이 적지 못함
+  await owner.fails(404, 'PUT', `/api/board/${n}/paid`, { member: 'nobody', paid: true });
+  got = await dues(bob);
+  assert.deepEqual([got.paid.map(p => p.name), got.mine], [['보람', '안나'], true]);
+  await pay(owner, id('안나'), false);
+  got = await dues(ann);
+  assert.deepEqual([got.paid.map(p => p.name), got.mine, got.unpaid.some(p => p.name === '안나')], [['보람'], false, true]);
+  await owner.fails(404, 'PUT', `/api/board/${await write(owner, '회비 없음')}/paid`, { member: id('보람'), paid: true });
+});
+
 test('껐다 켜도 남고, 깨진 글 하나가 나머지를 막지 않음', async () => {
   const id = await upload(ann, '남는 파일.txt'), n = await write(ann, '남는 글', { files: [id] }), loose = await upload(ann, '붙이지 않은 것.txt');
   await ann.ok('POST', `/api/board/${n}/comments`, { text: '남는 댓글' });
@@ -288,4 +308,22 @@ test('화면에서 모임을 붙여 올리고, 다른 사람이 가요를 누르
   await theirs.run("document.querySelectorAll('.news-meet .go')[0].click();");
   await theirs.until("document.querySelectorAll('.news-meet .go')[0].classList.contains('on')", '내 대답');
   await mine.until("document.querySelector('.news-meet .who')?.textContent === '가요: 보람'", '바로 보임');
+});
+
+test('화면에서 주인이 회비를 걷고, 이름을 누르면 낸 것이 다른 사람 화면에도 바로 보임', { skip }, async () => {
+  const boss = await chrome.page(here, owner.cookie), theirs = await chrome.page(here, bob.cookie);
+  await boss.run("show('board'); $('news-new').click();");
+  await boss.until("document.querySelector('.news-write')", '글쓰기');
+  await boss.run(`const t = document.querySelector('.news-write input[aria-label=제목]'); t.value = '화면 회비'; t.dispatchEvent(new Event('input'));
+    [...document.querySelectorAll('.news-write .news-tools button')].find(b => b.textContent.trim().endsWith('회비')).click();
+    const a = document.querySelector('.news-write input[aria-label="회비 금액"]'); a.value = '20000'; a.dispatchEvent(new Event('input'));
+    document.querySelector('.news-write .main').click();`);
+  await boss.until("document.querySelector('.news-dues strong')?.textContent === '회비 20,000원'", '회비가 붙은 글');
+  await theirs.run("show('board'); $('news-new').click();");
+  await theirs.until("document.querySelector('.news-write')", '글쓰기');
+  assert.equal(await theirs.run("return [...document.querySelectorAll('.news-write .news-tools button')].some(b => b.textContent.includes('회비'))"), false); // 주인이 아니면 단추가 없음
+  await theirs.run("document.querySelector('.news-write').close(); [...document.querySelectorAll('.news-row')].find(r => r.textContent.includes('화면 회비')).click();");
+  await theirs.until("document.querySelector('.news-dues .mine')?.textContent === '나는 아직 안 냈습니다.' && !document.querySelector('.news-dues button.payer')", '보기만 함');
+  await boss.run("[...document.querySelectorAll('.news-dues .payer')].find(b => b.textContent === '보람').click();");
+  await theirs.until("document.querySelector('.news-dues .mine')?.textContent === '나는 냈습니다.'", '바로 보임');
 });

@@ -90,3 +90,12 @@
 .news-meet .who { display: block; margin: 3px 4px 0; color: var(--soft); }
 .news-meet.over { opacity: .8; }
 .news-meet-edit { display: grid; gap: 6px; padding: 12px 14px; border-radius: 12px; background: color-mix(in srgb, var(--gold) 18%, var(--paper)); }
+.news-dues { margin: 0 0 18px; padding: 14px 16px; border-radius: 14px; background: color-mix(in srgb, var(--accent) 10%, var(--paper)); }
+.news-dues > .line, .news-dues-edit > .line { display: flex; align-items: center; gap: 8px; }
+.news-dues > .line small, .news-dues .hint { color: var(--soft); }
+.news-dues .mine { margin: 6px 0 10px 32px; }
+.news-dues .payers { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.news-dues .payer { display: inline-flex; align-items: center; gap: 4px; padding: 5px 11px; border-radius: 20px; background: var(--paper); color: var(--soft); font-size: 13.5px; }
+.news-dues .payer.on { background: var(--accent); color: #fff; }
+.news-dues .payer svg { width: 14px; height: 14px; }
+.news-dues-edit { display: grid; gap: 6px; padding: 12px 14px; border-radius: 12px; background: color-mix(in srgb, var(--accent) 10%, var(--paper)); }

@@ -6,7 +6,10 @@ namespace Moa;
 record Comment(long N, string From, string Name, DateTimeOffset At, string Text, bool Edited = false);
 /// <param name="Key">올리는 화면이 붙인 표. 대답이 끊겨 같은 글을 다시 올려도 하나만 남게 함.</param>
 record News(long N, string From, string Name, DateTimeOffset At, string Title, string Text, Media[]? Files = null, Comment[]? Comments = null,
-    bool Pinned = false, bool Edited = false, bool Deleted = false, string? Key = null, Poll? Poll = null, Meet? Meet = null);
+    bool Pinned = false, bool Edited = false, bool Deleted = false, string? Key = null, Poll? Poll = null, Meet? Meet = null, Dues? Dues = null);
+/// <summary>글에 붙인 회비. 낸 것은 쓴 사람이나 주인이 적음(돈이 오가는 것은 모아 밖).</summary>
+/// <param name="Paid">사람 번호 → 냈다고 적은 때.</param>
+record Dues(long Amount, Dictionary<string, DateTimeOffset>? Paid = null);
 /// <summary>글에 붙인 모임. 때와 곳은 쓴 사람이 고칠 수 있고, 고쳐도 대답은 남음.</summary>
 /// <param name="Going">사람 번호 → 가면 true, 못 가면 false.</param>
 record Meet(DateTimeOffset At, string? Place = null, Dictionary<string, bool>? Going = null);
@@ -135,13 +138,13 @@ sealed class Board
     {
         fresh,
         p.N, p.From, name = names.GetValueOrDefault(p.From, p.Name), p.At, p.Title, text = p.Text.Length > 160 ? p.Text[..(char.IsHighSurrogate(p.Text[159]) ? 159 : 160)] : p.Text,
-        p.Pinned, poll = p.Poll is not null, meet = p.Meet?.At, files = p.Files?.Length ?? 0, picture = p.Files?.FirstOrDefault(f => Pictures.Contains(Path.GetExtension(f.Name).ToLowerInvariant()) && f.Size < 40_000_000)?.Id, comments = p.Comments?.Length ?? 0,
+        p.Pinned, poll = p.Poll is not null, meet = p.Meet?.At, dues = p.Dues?.Amount, files = p.Files?.Length ?? 0, picture = p.Files?.FirstOrDefault(f => Pictures.Contains(Path.GetExtension(f.Name).ToLowerInvariant()) && f.Size < 40_000_000)?.Id, comments = p.Comments?.Length ?? 0,
     };
     static readonly string[] Pictures = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic"];
 
     static object Full(News p, Dictionary<string, string> names, string me) => new
     {
-        p.N, p.From, name = names.GetValueOrDefault(p.From, p.Name), p.At, p.Title, p.Text, p.Pinned, p.Edited, files = p.Files ?? [], poll = Ballot(p.Poll, names, me), meet = Gathering(p.Meet, names, me),
+        p.N, p.From, name = names.GetValueOrDefault(p.From, p.Name), p.At, p.Title, p.Text, p.Pinned, p.Edited, files = p.Files ?? [], poll = Ballot(p.Poll, names, me), meet = Gathering(p.Meet, names, me), dues = Ledger(p.Dues, names, me),
         comments = (p.Comments ?? []).Select(c => new { c.N, c.From, name = names.GetValueOrDefault(c.From, c.Name), c.At, c.Text, c.Edited }),
     };
 
@@ -166,6 +169,20 @@ sealed class Board
         {
             meet.At, meet.Place, going = said.Where(g => g.Value).Select(g => names[g.Key]).ToList(), away = said.Where(g => !g.Value).Select(g => names[g.Key]).ToList(),
             mine = meet.Going?.TryGetValue(me, out var mine) == true ? mine : (bool?)null,
+        };
+    }
+
+    /// <summary>회비를 화면에 보이는 꼴로. 지금 있는 사람만 냄/안 냄으로 나눔.</summary>
+    static object? Ledger(Dues? dues, Dictionary<string, string> names, string me)
+    {
+        if (dues is null) return null;
+        var paid = dues.Paid ?? [];
+        return new
+        {
+            dues.Amount,
+            paid = names.Where(n => paid.ContainsKey(n.Key)).OrderBy(n => paid[n.Key]).Select(n => new { id = n.Key, name = n.Value, at = paid[n.Key] }),
+            unpaid = names.Where(n => !paid.ContainsKey(n.Key)).Select(n => new { id = n.Key, name = n.Value }),
+            mine = paid.ContainsKey(me),
         };
     }
 
@@ -199,10 +216,12 @@ sealed class Board
     }
 
     /// <param name="fresh">새로 올렸으면 true. 같은 표로 다시 올린 것이면 false라서 다시 알리지 않음.</param>
-    public long Add(Member me, string? title, string? text, string[]? attached, bool pinned, string? key, out bool fresh, string[]? options = null, bool multi = false, DateTimeOffset? meetAt = null, string? place = null)
+    public long Add(Member me, string? title, string? text, string[]? attached, bool pinned, string? key, out bool fresh, string[]? options = null, bool multi = false, DateTimeOffset? meetAt = null, string? place = null, long? dues = null)
     {
         fresh = false;
         var (named, said) = (Titled(title), Said(text, Most, "글은"));
+        if (dues is not null) Leads(me, "회비는 주인만 걷을 수 있습니다.");
+        var fee = dues is { } amount ? new Dues(amount is >= 1 and <= 100_000_000 ? amount : throw new Refused("회비는 1원부터 1억 원까지 적을 수 있습니다.")) : null;
         var poll = options is null ? null : new Poll(Choices(options), multi);
         var meet = meetAt is { } at ? new Meet(When(at), Where(place)) : null;
         if (pinned) Leads(me);
@@ -210,7 +229,7 @@ sealed class Board
         lock (gate)
         {
             if (key is not null && all.Values.Reverse().Take(200).FirstOrDefault(p => p.From == me.Id && p.Key == key) is { } same) return same.N;
-            var post = Save(new(last + 1, me.Id, me.Name, DateTimeOffset.UtcNow, named, said, Bound(me, attached, []), Pinned: pinned, Key: key, Poll: poll, Meet: meet));
+            var post = Save(new(last + 1, me.Id, me.Name, DateTimeOffset.UtcNow, named, said, Bound(me, attached, []), Pinned: pinned, Key: key, Poll: poll, Meet: meet, Dues: fee));
             last = post.N;
             Settle(post);
             fresh = true;
@@ -242,6 +261,23 @@ sealed class Board
             var said = new Dictionary<string, bool>(meet.Going ?? []);
             if (going is { } yes) said[me.Id] = yes; else said.Remove(me.Id);
             Save(post with { Meet = meet with { Going = said } });
+        }
+    }
+
+    // ── 회비 ──
+
+    /// <summary>그 사람이 냈다고 적거나 지움. 쓴 사람이나 주인만.</summary>
+    public void Pay(Member me, long n, string member, bool paid)
+    {
+        lock (gate)
+        {
+            var post = Find(n);
+            var dues = post.Dues ?? throw Refused.Missing("회비가 없는 글입니다.");
+            if (!me.Owner) Own(me, post.From);
+            if (!store.Members().Exists(m => m.Id == member)) throw Refused.Missing("없는 사람입니다.");
+            var book = new Dictionary<string, DateTimeOffset>(dues.Paid ?? []);
+            if (paid) book.TryAdd(member, DateTimeOffset.UtcNow); else book.Remove(member);
+            Save(post with { Dues = dues with { Paid = book } });
         }
     }
 
@@ -363,9 +399,9 @@ sealed class Board
         if (from != me.Id) throw Refused.NotAllowed("내가 쓴 것만 바꿀 수 있습니다.");
     }
 
-    static void Leads(Member me)
+    static void Leads(Member me, string why = "공지는 주인만 정할 수 있습니다.")
     {
-        if (!me.Owner) throw Refused.NotAllowed("공지는 주인만 정할 수 있습니다.");
+        if (!me.Owner) throw Refused.NotAllowed(why);
     }
 
     // ── 붙인 파일 ──
