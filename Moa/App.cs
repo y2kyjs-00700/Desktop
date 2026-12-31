@@ -26,7 +26,8 @@ static partial class App
     record RoomChange(string? Name, string[]? Add);
     record MessageBody(string? Text, string? File, long Media, long Reply);
     record EditBody(string? Text);
-    record NewsBody(string? Title, string? Text, string[]? Files, bool Pinned, string? Key, string[]? Poll = null, bool Multi = false);
+    record NewsBody(string? Title, string? Text, string[]? Files, bool Pinned, string? Key, string[]? Poll = null, bool Multi = false, DateTimeOffset? MeetAt = null, string? Place = null);
+    record GoBody(bool? Going);
     record VoteBody(int[]? Choices);
     record PinBody(bool Yes);
     record FaceBody(string? Face);
@@ -382,13 +383,13 @@ static partial class App
         app.MapGet("/api/board/fresh", (HttpContext c) => new { fresh = board.Unread(Me(c).Id) });
         app.MapPost("/api/board", (NewsBody body, HttpContext c) =>
         {
-            var n = board.Add(Me(c), body.Title, body.Text, body.Files, body.Pinned, body.Key, out var fresh, body.Poll, body.Multi);
+            var n = board.Add(Me(c), body.Title, body.Text, body.Files, body.Pinned, body.Key, out var fresh, body.Poll, body.Multi, body.MeetAt, body.Place);
             if (fresh && board.Post(n) is { } post) push.Posted(post, post.From);
             return Changed(n);
         });
         app.MapPatch("/api/board/{n:long}", (long n, NewsBody body, HttpContext c) =>
         {
-            board.Edit(Me(c), n, body.Title, body.Text, body.Files);
+            board.Edit(Me(c), n, body.Title, body.Text, body.Files, body.MeetAt, body.Place);
             return Changed(n);
         });
         app.MapDelete("/api/board/{n:long}", (long n, HttpContext c) =>
@@ -402,6 +403,11 @@ static partial class App
             return Changed(n);
         });
 
+        app.MapPut("/api/board/{n:long}/go", (long n, GoBody body, HttpContext c) =>
+        {
+            board.Attend(Me(c), n, body.Going);
+            return Changed(n);
+        });
         app.MapPut("/api/board/{n:long}/vote", (long n, VoteBody body, HttpContext c) =>
         {
             board.Vote(Me(c), n, body.Choices);

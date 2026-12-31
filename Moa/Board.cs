@@ -6,7 +6,10 @@ namespace Moa;
 record Comment(long N, string From, string Name, DateTimeOffset At, string Text, bool Edited = false);
 /// <param name="Key">올리는 화면이 붙인 표. 대답이 끊겨 같은 글을 다시 올려도 하나만 남게 함.</param>
 record News(long N, string From, string Name, DateTimeOffset At, string Title, string Text, Media[]? Files = null, Comment[]? Comments = null,
-    bool Pinned = false, bool Edited = false, bool Deleted = false, string? Key = null, Poll? Poll = null);
+    bool Pinned = false, bool Edited = false, bool Deleted = false, string? Key = null, Poll? Poll = null, Meet? Meet = null);
+/// <summary>글에 붙인 모임. 때와 곳은 쓴 사람이 고칠 수 있고, 고쳐도 대답은 남음.</summary>
+/// <param name="Going">사람 번호 → 가면 true, 못 가면 false.</param>
+record Meet(DateTimeOffset At, string? Place = null, Dictionary<string, bool>? Going = null);
 /// <summary>글에 붙인 투표. 고를 것은 글을 올릴 때 정하고 그 뒤로 바꾸지 않음(이미 고른 사람의 표가 엉뚱한 것을 가리키지 않게).</summary>
 /// <param name="Votes">사람 번호 → 고른 것의 자리.</param>
 record Poll(string[] Options, bool Multi = false, bool Closed = false, Dictionary<string, int[]>? Votes = null);
@@ -132,13 +135,13 @@ sealed class Board
     {
         fresh,
         p.N, p.From, name = names.GetValueOrDefault(p.From, p.Name), p.At, p.Title, text = p.Text.Length > 160 ? p.Text[..(char.IsHighSurrogate(p.Text[159]) ? 159 : 160)] : p.Text,
-        p.Pinned, poll = p.Poll is not null, files = p.Files?.Length ?? 0, picture = p.Files?.FirstOrDefault(f => Pictures.Contains(Path.GetExtension(f.Name).ToLowerInvariant()) && f.Size < 40_000_000)?.Id, comments = p.Comments?.Length ?? 0,
+        p.Pinned, poll = p.Poll is not null, meet = p.Meet?.At, files = p.Files?.Length ?? 0, picture = p.Files?.FirstOrDefault(f => Pictures.Contains(Path.GetExtension(f.Name).ToLowerInvariant()) && f.Size < 40_000_000)?.Id, comments = p.Comments?.Length ?? 0,
     };
     static readonly string[] Pictures = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic"];
 
     static object Full(News p, Dictionary<string, string> names, string me) => new
     {
-        p.N, p.From, name = names.GetValueOrDefault(p.From, p.Name), p.At, p.Title, p.Text, p.Pinned, p.Edited, files = p.Files ?? [], poll = Ballot(p.Poll, names, me),
+        p.N, p.From, name = names.GetValueOrDefault(p.From, p.Name), p.At, p.Title, p.Text, p.Pinned, p.Edited, files = p.Files ?? [], poll = Ballot(p.Poll, names, me), meet = Gathering(p.Meet, names, me),
         comments = (p.Comments ?? []).Select(c => new { c.N, c.From, name = names.GetValueOrDefault(c.From, c.Name), c.At, c.Text, c.Edited }),
     };
 
@@ -151,6 +154,18 @@ sealed class Board
         {
             options = poll.Options.Select((text, i) => new { text, voters = votes.Where(v => v.Value.Contains(i)).Select(v => names[v.Key]).ToList() }),
             poll.Multi, poll.Closed, people = votes.Count, mine = poll.Votes?.GetValueOrDefault(me) ?? [],
+        };
+    }
+
+    /// <summary>모임을 화면에 보이는 꼴로. 내보낸 사람의 대답은 세지 않음.</summary>
+    static object? Gathering(Meet? meet, Dictionary<string, string> names, string me)
+    {
+        if (meet is null) return null;
+        var said = (meet.Going ?? []).Where(g => names.ContainsKey(g.Key)).ToList();
+        return new
+        {
+            meet.At, meet.Place, going = said.Where(g => g.Value).Select(g => names[g.Key]).ToList(), away = said.Where(g => !g.Value).Select(g => names[g.Key]).ToList(),
+            mine = meet.Going?.TryGetValue(me, out var mine) == true ? mine : (bool?)null,
         };
     }
 
@@ -184,21 +199,49 @@ sealed class Board
     }
 
     /// <param name="fresh">새로 올렸으면 true. 같은 표로 다시 올린 것이면 false라서 다시 알리지 않음.</param>
-    public long Add(Member me, string? title, string? text, string[]? attached, bool pinned, string? key, out bool fresh, string[]? options = null, bool multi = false)
+    public long Add(Member me, string? title, string? text, string[]? attached, bool pinned, string? key, out bool fresh, string[]? options = null, bool multi = false, DateTimeOffset? meetAt = null, string? place = null)
     {
         fresh = false;
         var (named, said) = (Titled(title), Said(text, Most, "글은"));
         var poll = options is null ? null : new Poll(Choices(options), multi);
+        var meet = meetAt is { } at ? new Meet(When(at), Where(place)) : null;
         if (pinned) Leads(me);
         if (key is { Length: > 64 }) throw new Refused("잘못된 요청입니다.");
         lock (gate)
         {
             if (key is not null && all.Values.Reverse().Take(200).FirstOrDefault(p => p.From == me.Id && p.Key == key) is { } same) return same.N;
-            var post = Save(new(last + 1, me.Id, me.Name, DateTimeOffset.UtcNow, named, said, Bound(me, attached, []), Pinned: pinned, Key: key, Poll: poll));
+            var post = Save(new(last + 1, me.Id, me.Name, DateTimeOffset.UtcNow, named, said, Bound(me, attached, []), Pinned: pinned, Key: key, Poll: poll, Meet: meet));
             last = post.N;
             Settle(post);
             fresh = true;
             return post.N;
+        }
+    }
+
+    // ── 모임 ──
+
+    static DateTimeOffset When(DateTimeOffset at)
+    {
+        var now = DateTimeOffset.UtcNow;
+        return at > now.AddDays(-1) && at < now.AddYears(2) ? at.ToUniversalTime() : throw new Refused("모임 날짜는 오늘부터 2년 안으로 골라 주세요.");
+    }
+
+    static string? Where(string? place)
+    {
+        var clean = Said(place, 100, "장소는");
+        return clean.Length == 0 ? null : clean.Any(char.IsControl) ? throw new Refused("장소에 쓸 수 없는 글자가 있습니다.") : clean;
+    }
+
+    /// <param name="going">가면 true, 못 가면 false, null이면 대답을 거둠.</param>
+    public void Attend(Member me, long n, bool? going)
+    {
+        lock (gate)
+        {
+            var post = Find(n);
+            var meet = post.Meet ?? throw Refused.Missing("모임이 없는 글입니다.");
+            var said = new Dictionary<string, bool>(meet.Going ?? []);
+            if (going is { } yes) said[me.Id] = yes; else said.Remove(me.Id);
+            Save(post with { Meet = meet with { Going = said } });
         }
     }
 
@@ -245,15 +288,19 @@ sealed class Board
         }
     }
 
-    public void Edit(Member me, long n, string? title, string? text, string[]? attached)
+    /// <param name="meetAt">모임이 붙은 글이면 때와 곳을 바꿈. 대답은 남김.</param>
+    public void Edit(Member me, long n, string? title, string? text, string[]? attached, DateTimeOffset? meetAt = null, string? place = null)
     {
         var (named, said) = (Titled(title), Said(text, Most, "글은"));
+        var at = meetAt is { } when ? When(when) : (DateTimeOffset?)null;
+        var where = at is null ? null : Where(place);
         lock (gate)
         {
             var post = Find(n);
             Own(me, post.From);
             var before = post.Files ?? [];
-            var changed = Save(post with { Title = named, Text = said, Files = attached is null ? post.Files : Bound(me, attached, before), Edited = true });
+            var meet = post.Meet is { } old && at is { } moved ? old with { At = moved, Place = where } : post.Meet;
+            var changed = Save(post with { Title = named, Text = said, Files = attached is null ? post.Files : Bound(me, attached, before), Edited = true, Meet = meet });
             Settle(changed);
             foreach (var gone in before.Where(f => changed.Files?.Contains(f) != true)) Drop(gone.Id);
         }

@@ -94,7 +94,8 @@ sealed class Push : IDisposable
         var people = store.Members();
         var name = NameOf(people, post.From, post.Name);
         foreach (var member in people.Where(m => m.Id != by))
-            Send(member.Id, NewsRoom(post.N), post.Pinned ? $"공지 · {name}" : post.Poll is not null ? $"새 투표 · {name}" : $"새 소식 · {name}", post.Title, $"n{post.N}", TimeSpan.FromDays(3));
+            Send(member.Id, NewsRoom(post.N), post.Pinned ? $"공지 · {name}" : post.Meet is not null ? $"새 모임 · {name}" : post.Poll is not null ? $"새 투표 · {name}" : $"새 소식 · {name}",
+                post.Meet is { } meet ? $"{post.Title} ({Day(meet.At)})" : post.Title, $"n{post.N}", TimeSpan.FromDays(3));
     }
 
     /// <summary>댓글은 그 글을 쓴 사람과 먼저 댓글을 단 사람에게만. 모두에게 보내면 너무 자주 울림.</summary>
@@ -106,6 +107,13 @@ sealed class Push : IDisposable
 
     /// <summary>글에 적힌 이름은 쓸 때의 것이라, 그 뒤 이름을 바꿨으면 지금 이름을 씀(소식 화면과 같게).</summary>
     static string NameOf(List<Member> people, string id, string written) => people.Find(m => m.Id == id)?.Name ?? written;
+
+    /// <summary>모임 때를 짧게. 모임 사람들은 주인의 맥과 같은 곳에 있으므로 맥의 시간대로 적음.</summary>
+    static string Day(DateTimeOffset at)
+    {
+        var local = at.ToLocalTime();
+        return $"{local.Month}월 {local.Day}일 ({"일월화수목금토"[(int)local.DayOfWeek]}) {local:HH:mm}";
+    }
 
     /// <summary>알림을 누르면 화면이 대화방 대신 이 글을 엶(ui/main.js의 openFromNotice).</summary>
     static string NewsRoom(long n) => $"board:{n}";

@@ -166,6 +166,26 @@ test('투표: 하나만 또는 여럿 고르고, 다시 누르면 거두고, 끝
   await bob.fails(404, 'PUT', `/api/board/${await write(bob, '투표 없음')}/vote`, { choices: [0] });
 });
 
+test('모임: 때와 곳을 붙이고, 가요/못 가요를 고르고 거두고, 때를 고쳐도 대답은 남음', async () => {
+  const soon = new Date(Date.now() + 3 * 864e5).toISOString(), later = new Date(Date.now() + 5 * 864e5).toISOString();
+  for (const bad of [{ meetAt: new Date(Date.now() - 3 * 864e5).toISOString() }, { meetAt: new Date(Date.now() + 3 * 365 * 864e5).toISOString() }, { meetAt: soon, place: 'x'.repeat(101) }])
+    await ann.fails(400, 'POST', '/api/board', { title: '잘못된 모임', ...bad });
+  const n = await write(ann, '토요일 정모', { meetAt: soon, place: ' 시청역 3번 출구 ' });
+  assert.equal(new Date((await list(bob)).posts.find(p => p.n === n).meet).getTime(), new Date(soon).getTime());
+  const meet = async who => (await read(who, n)).meet, go = (who, going) => who.ok('PUT', `/api/board/${n}/go`, { going });
+  assert.deepEqual(await meet(bob).then(m => [m.place, m.going, m.away, m.mine]), ['시청역 3번 출구', [], [], null]);
+  await go(bob, true); await go(owner, false); await go(ann, true);
+  assert.deepEqual(await meet(bob).then(m => [m.going, m.away, m.mine]), [['보람', '안나'], ['주인'], true]);
+  await go(bob, false); await go(owner, null); // 바꾸고 거둠
+  assert.deepEqual(await meet(ann).then(m => [m.going, m.away, m.mine]), [['안나'], ['보람'], true]);
+  await ann.ok('PATCH', `/api/board/${n}`, { title: '토요일 정모 (바뀜)', text: '', meetAt: later, place: '강남역' });
+  const moved = await meet(bob);
+  assert.deepEqual([new Date(moved.at).getTime(), moved.place, moved.going, moved.away], [new Date(later).getTime(), '강남역', ['안나'], ['보람']]);
+  await ann.ok('PATCH', `/api/board/${n}`, { title: '때는 그대로', text: '' }); // 때를 안 보내면 그대로
+  assert.equal((await meet(bob)).place, '강남역');
+  await bob.fails(404, 'PUT', `/api/board/${await write(bob, '모임 없음')}/go`, { going: true });
+});
+
 test('껐다 켜도 남고, 깨진 글 하나가 나머지를 막지 않음', async () => {
   const id = await upload(ann, '남는 파일.txt'), n = await write(ann, '남는 글', { files: [id] }), loose = await upload(ann, '붙이지 않은 것.txt');
   await ann.ok('POST', `/api/board/${n}/comments`, { text: '남는 댓글' });
@@ -249,4 +269,23 @@ test('화면에서 투표를 붙여 올리고, 다른 사람이 누르면 바로
   await theirs.run("document.querySelectorAll('.news-poll .pick')[1].click();");
   await theirs.until("document.querySelectorAll('.news-poll .pick')[1].classList.contains('on')", '내가 고른 것');
   await mine.until("document.querySelectorAll('.news-poll .pick b')[1]?.textContent === '1' && document.querySelector('.news-poll .who')?.textContent === '보람'", '바로 셈');
+});
+
+test('화면에서 모임을 붙여 올리고, 다른 사람이 가요를 누르면 바로 보임', { skip }, async () => {
+  const mine = await chrome.page(here, ann.cookie), theirs = await chrome.page(here, bob.cookie);
+  await mine.run("show('board'); $('news-new').click();");
+  await mine.until("document.querySelector('.news-write')", '글쓰기');
+  await mine.run(`const t = document.querySelector('.news-write input[aria-label=제목]'); t.value = '화면 모임'; t.dispatchEvent(new Event('input'));
+    [...document.querySelectorAll('.news-write .news-tools button')].find(b => b.textContent.trim().endsWith('모임')).click();
+    const at = document.querySelector('.news-write input[type=datetime-local]'); at.value = localInput(Date.now() + 2 * 864e5); at.dispatchEvent(new Event('input'));
+    const p = document.querySelector('.news-write input[aria-label=장소]'); p.value = '공원'; p.dispatchEvent(new Event('input'));
+    document.querySelector('.news-write .main').click();`);
+  await mine.until("document.querySelector('#news-body h2')?.textContent === '화면 모임' && document.querySelector('.news-meet .place')?.textContent === '공원'", '모임이 붙은 글');
+  await theirs.run("show('board');");
+  await theirs.until("[...document.querySelectorAll('.news-row')].some(r => r.textContent.includes('화면 모임') && r.querySelector('.news-when'))", '목록에 날짜');
+  await theirs.run("[...document.querySelectorAll('.news-row')].find(r => r.textContent.includes('화면 모임')).click();");
+  await theirs.until("document.querySelectorAll('.news-meet .go').length === 2", '모임 칸');
+  await theirs.run("document.querySelectorAll('.news-meet .go')[0].click();");
+  await theirs.until("document.querySelectorAll('.news-meet .go')[0].classList.contains('on')", '내 대답');
+  await mine.until("document.querySelector('.news-meet .who')?.textContent === '가요: 보람'", '바로 보임');
 });
